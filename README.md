@@ -8,6 +8,14 @@ Back up Windows folders to a **Proxmox Backup Server** on a schedule. It has a t
 - Each folder becomes a `.pxar` archive with a catalog, so individual files can be browsed and downloaded in the PBS web UI.
 - Runs as a Windows service (LocalSystem). It backs up even when nobody is logged in.
 
+## Download
+
+**[Download the MSI installer (latest release)](https://github.com/voltpods/Windows-Agent-for-PBS/releases/latest)**
+
+Requires 64-bit Windows 10 or 11 and administrator rights to install. The installer isn't code-signed yet, so Windows SmartScreen may warn; choose *More info*, then *Run anyway*. Each release lists the SHA-256 of its MSI.
+
+All versions: [Releases](https://github.com/voltpods/Windows-Agent-for-PBS/releases)
+
 Design notes and the protocol details are in [PLAN.md](PLAN.md).
 
 ## Build
