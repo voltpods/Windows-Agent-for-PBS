@@ -1,2 +1,142 @@
-# Windows-Agent-for-PBS
-Built in Rust. A Backup Agent for Windows Devices Using Proxmox Backup Mananger. 
+# PBS Agent for Windows
+
+Back up Windows folders to a **Proxmox Backup Server** on a schedule. It has a tray icon that shows the last and next backup, and a small settings and logs UI.
+
+- Native Rust implementation of the PBS backup protocol, so no Linux client or WSL is needed.
+- Uses a VSS shadow copy, so open files (Outlook PSTs, databases) are backed up consistently.
+- Deduplicated and incremental: unchanged chunks are referenced from the previous snapshot, not uploaded again.
+- Each folder becomes a `.pxar` archive with a catalog, so individual files can be browsed and downloaded in the PBS web UI.
+- Runs as a Windows service (LocalSystem). It backs up even when nobody is logged in.
+
+Design notes and the protocol details are in [PLAN.md](PLAN.md).
+
+## Build
+
+Requirements: Rust (stable, MSVC toolchain) and the Visual Studio C++ Build Tools.
+
+```powershell
+cargo build --release
+# target\release\pbs-agent-service.exe   (service + CLI)
+# target\release\pbs-agent-tray.exe      (tray app)
+cargo test --workspace
+```
+
+## 1. Prepare the Proxmox Backup Server
+
+1. **Configuration → Access Control → User Management → Add**: create a user, e.g. `winbackup@pbs`.
+2. **API Token → Add**: user `winbackup@pbs`, token name e.g. `agent`. Untick *Privilege Separation* to make permissions simpler, or keep it and grant permissions to the token itself. Copy the **secret**; it is shown only once.
+3. **Datastore → *your store* → Permissions → Add → API Token Permission**:
+   - path `/datastore/<store>`, token `winbackup@pbs!agent`, role **DatastoreBackup**
+   - Grant the same role to the **user** too, or turn off Privilege Separation on the token. A token's effective rights are its own **and** its user's.
+4. **Dashboard → Show Fingerprint**: note the SHA-256 fingerprint (needed for the default self-signed certificate).
+
+## 2. Build the installer
+
+```powershell
+.\installer\build-msi.ps1              # -> dist\PBS-Agent-<version>-x64.msi (+ .sha256)
+.\installer\build-msi.ps1 -SkipTests   # faster rebuild
+```
+
+The script is repeatable. On every run it:
+
+1. restores the pinned WiX 5.0.2 from `.config\dotnet-tools.json` (no global install needed)
+2. takes the version from `[workspace.package] version` in `Cargo.toml`
+3. runs `cargo test`, then `cargo build --release`
+4. generates the icon and the license page
+5. builds the MSI, runs Windows Installer validation (ICE checks), and writes a SHA-256 file
+
+**Workflow after a code change:** run the script, then install the new MSI over the old one. The MSI upgrades in place even when the version is unchanged. The service is stopped, files are replaced, and the service starts again. Configuration is kept. Bump `version` in `Cargo.toml` when you release, so Add/Remove Programs shows the new number.
+
+Requirements: Rust (MSVC), the Visual Studio C++ Build Tools, and the .NET SDK 8 or later (`winget install Microsoft.DotNet.SDK.8`). Optional: pass `-CertThumbprint <sha1>` to sign the exes and the MSI with a code-signing certificate from your certificate store.
+
+Installer layout: `installer\Product.wxs` is the WiX source and `installer\build-msi.ps1` is the build script. Never change the `UpgradeCode` in `Product.wxs`; it is how new MSIs find and replace existing installs.
+
+## 3. Install on Windows
+
+Double-click the MSI. It requires an administrator (UAC prompt) and installs:
+
+- `C:\Program Files\PBS Agent\` with both executables, LICENSE and README
+- the **PBSAgent** service (LocalSystem, automatic with delayed start, restarts on failure), started immediately
+- the tray app at logon for all users, and a **PBS Agent** Start menu entry
+- On the last page, the "Launch PBS Agent" checkbox starts the tray right away.
+
+Silent install: `msiexec /i PBS-Agent-0.1.0-x64.msi /qn /l*v install.log`. With a silent install the tray starts at the next logon.
+Uninstall from Settings → Apps. `C:\ProgramData\PBSAgent` (configuration, history, logs) is kept; delete it by hand to remove everything.
+
+The service restricts `C:\ProgramData\PBSAgent` to SYSTEM and Administrators when it starts.
+
+*Development alternative without the MSI:* `pbs-agent-service.exe install` / `uninstall` from an elevated prompt. Don't mix this with the MSI on the same machine.
+
+## 4. Configure
+
+Click the tray icon, then **⚙**. Anyone can edit the fields. **Save changes** asks for administrator approval (UAC) unless the window already runs elevated, and everything stays in the same window.
+
+- **Connection**: server, port 8007, token ID (`winbackup@pbs!agent`), secret, and datastore. For the fingerprint, click *Fetch from server* and check that it matches the one on the PBS dashboard. Then click **Test connection**.
+- **Backup**: the folders to back up (each one becomes one archive), exclusions (glob patterns such as `*\Downloads` or `*.iso`), and VSS on or off.
+- **Schedule**: daily, weekly or every N hours, and whether to catch up a missed backup after the PC was off.
+- Retention is not set on the agent. Agents never delete snapshots; configure a **prune job** on the PBS datastore (Datastore → Prune & GC).
+
+You can also configure it headless: edit `C:\ProgramData\PBSAgent\config.toml`, then run `pbs-agent-service set-secret <secret>` and restart the service.
+
+```toml
+[server]
+host = "pbs.lan"
+port = 8007
+datastore = "backups"
+namespace = ""
+auth_id = "winbackup@pbs!agent"
+fingerprint = "ab:cd:...:ef"
+
+[backup]
+sources = [{ path = 'C:\Users', archive = "users" }, { path = 'D:\Projects', archive = "" }]
+exclude = ['*\Downloads', '*.iso']
+
+[schedule]
+kind = "daily"     # daily | weekly | interval
+time = "02:00"
+days = ["mon", "wed", "fri"]   # weekly
+interval_hours = 6             # interval
+run_missed = true
+
+```
+
+## CLI
+
+```text
+pbs-agent-service install | uninstall     manage the Windows service (admin)
+pbs-agent-service test                    test the configured server connection
+pbs-agent-service backup                  run one backup now in this console (admin for VSS)
+pbs-agent-service run                     run the full agent in the console (debugging)
+pbs-agent-service fingerprint HOST [PORT] print a server's certificate fingerprint
+pbs-agent-service set-secret SECRET       store the token secret (DPAPI-encrypted)
+pbs-agent-service config                  show the config (secret redacted)
+```
+
+Set `PBS_AGENT_LOG=debug` for verbose logs, and `PBS_AGENT_DATA_DIR` to use a different data directory (for testing).
+
+## Restore
+
+The agent only backs up for now. To restore:
+
+- **Single files or folders**: in the PBS web UI, go to **Datastore → Content → host/*computer* → snapshot → *archive*.pxar.didx → File Restore**. Browse, then download a file or a folder as a zip.
+- **Whole archive**: on Linux, run `proxmox-backup-client restore host/<id>/<time> <archive>.pxar /target --repository …`.
+
+## Files
+
+| Path | Contents |
+|---|---|
+| `C:\ProgramData\PBSAgent\config.toml` | configuration (the token secret is DPAPI-encrypted) |
+| `C:\ProgramData\PBSAgent\state.json` | run history, last schedule slot |
+| `C:\ProgramData\PBSAgent\logs\agent.YYYY-MM-DD.log` | daily logs, kept for 14 days (also viewable in the UI) |
+
+## Current limitations
+
+- File level only: no bare-metal or volume image backup yet.
+- Windows ACLs, alternate data streams and file attributes other than read-only are not preserved.
+- Symlinks and junctions are skipped, not followed. OneDrive "online-only" files are skipped, so they don't trigger downloads.
+- No client-side encryption yet.
+- No in-app restore yet.
+
+## License
+
+AGPL-3.0-or-later. This project includes a vendored copy of the [pxar](https://git.proxmox.com/?p=pxar.git) crate and ports of format code from proxmox-backup, © Proxmox Server Solutions GmbH, AGPL-3.0. See `vendor/pxar/` and `LICENSE`.

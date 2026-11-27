@@ -1,0 +1,188 @@
+//! Named-pipe server for the tray app.
+
+use std::os::windows::io::AsRawHandle;
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+use tokio::sync::watch;
+use tracing::{debug, error, info, warn};
+use windows::Win32::Foundation::HANDLE;
+
+use agent_common::config::ServerConfig;
+use agent_common::ipc::{MAX_MESSAGE, PIPE_NAME, Request, Response};
+use agent_common::state::Trigger;
+
+use crate::agent::Agent;
+use crate::security::{PIPE_SDDL, SecurityDescriptor, pipe_client_is_admin};
+
+fn create_instance(sd: &SecurityDescriptor, first: bool) -> Result<NamedPipeServer> {
+    let mut attrs = sd.attributes();
+    let server = unsafe {
+        ServerOptions::new()
+            .first_pipe_instance(first)
+            .reject_remote_clients(true)
+            .max_instances(16)
+            .create_with_security_attributes_raw(PIPE_NAME, &mut attrs as *mut _ as *mut _)
+    }
+    .with_context(|| format!("unable to create pipe {PIPE_NAME}"))?;
+    Ok(server)
+}
+
+pub async fn serve(agent: Arc<Agent>, mut shutdown: watch::Receiver<bool>) -> Result<()> {
+    let sd = SecurityDescriptor::from_sddl(PIPE_SDDL)?;
+    // first_pipe_instance: fail if someone else already owns the pipe name.
+    let mut server = create_instance(&sd, true)?;
+    info!("IPC listening on {PIPE_NAME}");
+    loop {
+        tokio::select! {
+            res = server.connect() => {
+                if let Err(err) = res {
+                    warn!("pipe connect failed: {err}");
+                    server = create_instance(&sd, false)?;
+                    continue;
+                }
+                let client = std::mem::replace(&mut server, create_instance(&sd, false)?);
+                let agent = agent.clone();
+                tokio::spawn(async move {
+                    if let Err(err) = handle(client, agent).await {
+                        debug!("IPC client error: {err:#}");
+                    }
+                });
+            }
+            _ = shutdown.changed() => break,
+        }
+    }
+    Ok(())
+}
+
+async fn handle(pipe: NamedPipeServer, agent: Arc<Agent>) -> Result<()> {
+    let raw = pipe.as_raw_handle() as isize; // HANDLE is !Send; keep the integer
+    let mut reader = BufReader::new(pipe);
+    let mut line = String::new();
+    (&mut reader).take(MAX_MESSAGE as u64).read_line(&mut line).await?;
+    if line.trim().is_empty() {
+        return Ok(());
+    }
+    let response = match serde_json::from_str::<Request>(line.trim()) {
+        Ok(req) => {
+            // Impersonation must happen on this thread with no await in between.
+            let is_admin = matches!(req, Request::SetConfig { .. } | Request::GetConfig | Request::TestConnection { .. })
+                && pipe_client_is_admin(HANDLE(raw as *mut _));
+            dispatch(req, &agent, is_admin).await
+        }
+        Err(err) => Response::Error { message: format!("invalid request: {err}") },
+    };
+    let mut pipe = reader.into_inner();
+    let mut out = serde_json::to_vec(&response)?;
+    out.push(b'\n');
+    pipe.write_all(&out).await?;
+    pipe.flush().await?;
+    // Don't DisconnectNamedPipe here: it discards data the client has not read
+    // yet. Wait (bounded) for the client to close its end, then drop the handle.
+    let mut buf = [0u8; 64];
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            match pipe.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => continue,
+            }
+        }
+    })
+    .await;
+    Ok(())
+}
+
+async fn dispatch(req: Request, agent: &Arc<Agent>, is_admin: bool) -> Response {
+    match req {
+        Request::GetStatus => Response::Status(Box::new(agent.status())),
+        Request::RunNow => match agent.start_job(Trigger::Manual) {
+            Ok(()) => Response::Ok,
+            Err(err) => Response::Error { message: format!("{err:#}") },
+        },
+        Request::Cancel => {
+            if agent.cancel() {
+                Response::Ok
+            } else {
+                Response::Error { message: "no backup is running".into() }
+            }
+        }
+        Request::GetConfig => Response::Config { config: agent.config().redacted(), can_edit: is_admin },
+        Request::SetConfig { config, new_secret } => {
+            if !is_admin {
+                return Response::AccessDenied {
+                    message: "Changing settings requires administrator rights.".into(),
+                };
+            }
+            match agent.set_config(config, new_secret) {
+                Ok(()) => Response::Ok,
+                Err(err) => Response::Error { message: format!("{err:#}") },
+            }
+        }
+        Request::GetLogs { lines } => Response::Logs { lines: crate::logging::tail(lines) },
+        Request::TestConnection { server, new_secret } => test_connection(agent, server, new_secret, is_admin).await,
+        Request::FetchFingerprint { host, port } => match pbs_client::fetch_fingerprint(&host, port).await {
+            Ok((fingerprint, subject)) => Response::Fingerprint { fingerprint, subject },
+            Err(err) => Response::Error { message: format!("{err:#}") },
+        },
+    }
+}
+
+/// Test a server configuration. The stored secret is only used against the
+/// stored server, so a non-admin cannot send it to a host of their choice.
+async fn test_connection(agent: &Agent, server: ServerConfig, new_secret: Option<String>, is_admin: bool) -> Response {
+    let saved = agent.config().server;
+    let secret = match new_secret.filter(|s| !s.trim().is_empty()) {
+        Some(s) => s.trim().to_string(),
+        None => {
+            let same_target = saved.host.eq_ignore_ascii_case(&agent_common::config::normalize_host(&server.host))
+                && saved.port == server.port
+                && saved.auth_id == server.auth_id.trim();
+            if !same_target && !is_admin {
+                return Response::Error { message: "Enter the token secret to test a different server.".into() };
+            }
+            match saved.secret() {
+                Ok(s) => s,
+                Err(_) => return Response::Error { message: "No token secret stored - enter it first.".into() },
+            }
+        }
+    };
+    let result = async {
+        let params = pbs_client::ServerParams::from_config(&server, secret)?;
+        let client = pbs_client::PbsClient::new(params)?;
+        let version = client.version().await?;
+        let stores = client.list_datastores().await.unwrap_or_default();
+        anyhow::Ok((version, stores))
+    }
+    .await;
+    match result {
+        Ok((version, datastores)) => {
+            let wanted = agent_common::config::normalize_datastore(&server.datastore);
+            let ds_ok = wanted.is_empty() || datastores.iter().any(|d| *d == wanted);
+            let user = server.auth_id.trim().split('!').next().unwrap_or("").to_string();
+            let message = if ds_ok {
+                format!("Connected to Proxmox Backup Server {version}")
+            } else if datastores.is_empty() {
+                // A token's effective rights are its own ACL entries AND its user's.
+                format!(
+                    "Connected to PBS {version}, but this token can't see any datastore. In PBS, give \
+                     DatastoreBackup on /datastore/{wanted} to both the user {user} and the token {}, \
+                     or turn off Privilege Separation on the token.",
+                    server.auth_id.trim()
+                )
+            } else {
+                format!(
+                    "Connected to PBS {version}, but datastore '{wanted}' isn't visible to this token. \
+                     It can see: {}.",
+                    datastores.join(", ")
+                )
+            };
+            Response::TestResult { ok: ds_ok, message, datastores }
+        }
+        Err(err) => {
+            error!("connection test failed: {err:#}");
+            Response::TestResult { ok: false, message: format!("{err:#}"), datastores: vec![] }
+        }
+    }
+}

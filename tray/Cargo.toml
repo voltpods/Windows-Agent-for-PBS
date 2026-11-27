@@ -1,0 +1,20 @@
+[package]
+name = "pbs-agent-tray"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+agent-common = { version = "0.1.0", path = "../crates/common" }
+anyhow = "1.0.105"
+chrono = "0.4.45"
+eframe = "0.37.0"
+raw-window-handle = "0.6"
+rfd = "0.18.0"
+serde_json = "1.0.154"
+tray-icon = "0.27.0"
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_System_Threading", "Win32_System_Com", "Win32_System_Registry", "Win32_Security"] }
+
+[build-dependencies]
+winresource = "0.1.34"

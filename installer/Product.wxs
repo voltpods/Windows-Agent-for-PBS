@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  PBS Agent MSI (WiX Toolset 5). Built by installer\build-msi.ps1. Do not run wix by hand.
+
+  Preprocessor variables passed in by the build script:
+    Version     product version, e.g. 0.1.0 (from Cargo.toml)
+    BinDir      folder containing the release executables
+    IconFile    generated .ico
+    LicenseRtf  generated license.rtf
+    DocsDir     repository root (LICENSE, README.md)
+
+  NEVER change the UpgradeCode: it is how new MSIs find and replace old installs.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+
+  <Package Name="PBS Agent"
+           Manufacturer="PBS Agent"
+           Version="$(var.Version)"
+           UpgradeCode="5EBA5528-9109-4BFF-B899-222772180C62"
+           Scope="perMachine"
+           Compressed="yes"
+           Language="1033">
+
+    <SummaryInformation Description="PBS Agent $(var.Version) - Windows backup to Proxmox Backup Server" />
+
+    <!-- Rebuilding with the same version still upgrades in place (handy while developing).
+         afterInstallInitialize removes the old version completely before installing the new one,
+         so file version numbers never block a replacement. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="AppIcon.ico" SourceFile="$(var.IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
+    <Property Id="ARPHELPLINK" Value="https://pbs.proxmox.com/docs/" />
+    <Property Id="ARPCOMMENTS" Value="Backs up this computer to a Proxmox Backup Server on a schedule." />
+
+    <!-- 64-bit only (VSS requires a native 64-bit process on 64-bit Windows). -->
+    <Launch Condition="VersionNT64" Message="[ProductName] requires 64-bit Windows." />
+    <Launch Condition="Privileged" Message="[ProductName] must be installed by an administrator." />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="PBS Agent" />
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+
+      <!-- Service executable + the Windows service registration. -->
+      <Component Id="ServiceComponent" Bitness="always64">
+        <File Id="ServiceExe" Source="$(var.BinDir)\pbs-agent-service.exe" KeyPath="yes" />
+        <ServiceInstall Id="PBSAgentService"
+                        Name="PBSAgent"
+                        DisplayName="PBS Agent"
+                        Description="Backs up this computer to a Proxmox Backup Server on a schedule."
+                        Type="ownProcess"
+                        Start="auto"
+                        ErrorControl="normal"
+                        Account="LocalSystem"
+                        Arguments="service"
+                        Vital="yes">
+          <util:ServiceConfig FirstFailureActionType="restart"
+                              SecondFailureActionType="restart"
+                              ThirdFailureActionType="none"
+                              RestartServiceDelayInSeconds="60"
+                              ResetPeriodInDays="1" />
+        </ServiceInstall>
+        <ServiceControl Id="PBSAgentServiceControl" Name="PBSAgent" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+      </Component>
+
+      <!-- Tray app: Start menu shortcut + start at logon for every user. -->
+      <Component Id="TrayComponent" Bitness="always64">
+        <File Id="TrayExe" Source="$(var.BinDir)\pbs-agent-tray.exe" KeyPath="yes" />
+        <RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Run"
+                       Name="PBSAgentTray" Type="string" Value="&quot;[#TrayExe]&quot; --background" />
+      </Component>
+
+      <!-- Start menu shortcut. Non-advertised, so its icon comes from the exe itself
+           (embedded by build.rs) and the MSI needs no second copy of the exe as an icon.
+           ICE43/ICE57 statically treat the Start menu as per-user and require an HKCU key path
+           (standard WiX pattern; the value is only a marker for the installing admin). -->
+      <Component Id="StartMenuComponent" Directory="ProgramMenuFolder" Bitness="always64">
+        <Shortcut Id="TrayStartMenu"
+                  Name="PBS Agent"
+                  Description="Backup status and settings"
+                  Target="[#TrayExe]"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\PBS Agent" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+
+      <Component Id="LicenseComponent" Bitness="always64">
+        <File Id="LicenseTxt" Source="$(var.DocsDir)\LICENSE" Name="LICENSE.txt" KeyPath="yes" />
+      </Component>
+      <Component Id="ReadmeComponent" Bitness="always64">
+        <File Id="ReadmeMd" Source="$(var.DocsDir)\README.md" Name="README.md" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="Main" Title="PBS Agent" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+    </Feature>
+
+    <!-- Close running tray icons (all sessions) before files are replaced or removed.
+         The tray hides on WM_CLOSE, so terminate it if it is still running afterwards. -->
+    <util:CloseApplication Id="CloseTray"
+                           Target="pbs-agent-tray.exe"
+                           CloseMessage="yes"
+                           ElevatedCloseMessage="yes"
+                           TerminateProcess="1"
+                           RebootPrompt="no"
+                           Timeout="3" />
+
+    <!-- UI: license + install, with "Launch PBS Agent" on the final page.
+         The launch runs in the (non-elevated) UI process, so the tray starts as the user. -->
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch PBS Agent" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <Property Id="WixShellExecTarget" Value="[#TrayExe]" />
+    <CustomAction Id="LaunchTray" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixShellExec" Impersonate="yes" />
+
+    <UI>
+      <ui:WixUI Id="WixUI_Minimal" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchTray"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed" />
+    </UI>
+  </Package>
+</Wix>

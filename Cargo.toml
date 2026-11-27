@@ -1,0 +1,14 @@
+[workspace]
+resolver = "3"
+members = ["crates/common", "crates/pbs-client", "crates/backup-core", "service", "tray"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+authors = ["PBS Agent contributors"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true
