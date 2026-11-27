@@ -34,6 +34,8 @@ cargo build --release
 cargo test --workspace
 ```
 
+![Settings - Folder](.gitimages/configure-serverpage0.1.0.png)
+
 ## 1. Prepare the Proxmox Backup Server
 
 1. **Configuration → Access Control → User Management → Add**: create a user, e.g. `winbackup@pbs`.
