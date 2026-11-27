@@ -21,7 +21,6 @@ All versions: [Releases](https://github.com/voltpods/Windows-Agent-for-PBS/relea
 Design notes and the protocol details are in [PLAN.md](PLAN.md).
 
 
-![Settings - Folder](.gitimages/configure-serverpage0.1.0.png)
 
 ## Or... Build
 
