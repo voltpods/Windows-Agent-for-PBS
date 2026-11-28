@@ -53,8 +53,10 @@ cargo build --release --workspace
 ```powershell
 $env:PBS_AGENT_DATA_DIR = "<scratch dir>"      # config.toml, state.json, logs\
 .\target\debug\pbs-agent-service.exe run       # full agent in a console (IPC + scheduler)
-.\target\debug\pbs-agent-tray.exe              # connects to it over \\.\pipe\pbs-agent
+.\target\debug\pbs-agent-tray.exe              # connects to it over \\.\pipe\pbs-agent-dev
 ```
+
+With `PBS_AGENT_DATA_DIR` set, both the agent and the tray use `\\.\pipe\pbs-agent-dev` (`ipc::pipe_name`), so a console agent can't take the installed service's pipe. Leave the variable unset to talk to the installed service.
 
 Service CLI commands: `install`, `uninstall`, `run`, `backup`, `test`, `fingerprint HOST [PORT]`, `set-secret SECRET`, `config`, `write-icon PATH` (used by the MSI build). Set `PBS_AGENT_LOG=debug` for verbose logs.
 
@@ -62,7 +64,7 @@ Service CLI commands: `install`, `uninstall`, `run`, `backup`, `test`, `fingerpr
 - `--demo`: feeds the UI a simulated running backup and doesn't need the service. This is the way to work on the live or progress view.
 - `--page server|folders|schedule|history|logs`: opens straight onto that settings page.
 - `--background`: starts hidden (used by the logon Run key).
-- `--apply-config <file>`: elevated, windowless helper. When the window isn't elevated, "Save changes" writes the `SetConfig` request to a temp file and starts this via UAC (`ShellExecuteExW` runas, then waits). The helper deletes the file, forwards **only** `SetConfig` to the service, and writes `<file>.result` (`ok`, or `error` followed by a newline and the message). See `tray/src/elevate.rs`.
+- `--apply-config <file> [--dev-pipe]`: elevated, windowless helper. When the window isn't elevated, "Save changes" writes the `SetConfig` request to a temp file and starts this via UAC (`ShellExecuteExW` runas, then waits). The helper deletes the file, forwards **only** `SetConfig` to the service, and writes `<file>.result` (`ok`, or `error` followed by a newline and the message). Elevated processes don't inherit the caller's environment, so a dev window passes `--dev-pipe`. See `tray/src/elevate.rs`.
 - `--settings`: legacy settings-only window. The UI no longer opens it.
 
 `--demo` skips the single-instance check, so a demo window and a real window can coexist. Both are titled "PBS Agent".
@@ -103,6 +105,7 @@ Full write-up in PLAN.md. In short:
 - The **VSS vtable** in `backup-core/src/vss.rs` mirrors the method order in `vsbackup.h`. Adding or removing a slot crashes. Re-check the header before touching it.
 - The **pxar shim** (`vendor/pxar/src/osext.rs`) never does unchecked WTF-8 conversion; invalid names decode to a placeholder. Keep the vendored copy in sync deliberately and record the upstream commit.
 - **IPC** is one JSON line per connection. The server must **not** call `DisconnectNamedPipe` straight after writing: that discards unread data, and it caused intermittent empty replies. Wait for the client to close (bounded) instead.
+- **The IPC server never gives up.** If it can't create a pipe instance, it logs an error and retries with backoff. It insists on `first_pipe_instance` only while it owns no instance. A client has 10 s to send its request line. (One failed `CreateNamedPipe` used to leave the service running with no pipe, without a log line.)
 - **Security model:** the pipe DACL allows SYSTEM, Administrators and Interactive Users. `SetConfig` requires an elevated admin, checked by impersonating the pipe client. `TestConnection` with the *stored* secret only works against the stored server (otherwise a local user could exfiltrate the token). The token secret is DPAPI (machine scope) in `config.toml`, and is never sent to the tray (`Config::redacted`).
 - The service never runs backups on a fresh install's current slot: schedule `due()` returns `Skip` when `last_handled_slot` is `None`.
 - Version comes **only** from `[workspace.package] version`. The MSI and the exe resources read it from there.

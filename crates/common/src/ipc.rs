@@ -14,6 +14,19 @@ use crate::config::{Config, ServerConfig};
 use crate::state::{Progress, RunRecord};
 
 pub const PIPE_NAME: &str = r"\\.\pipe\pbs-agent";
+/// Pipe used by development runs, so a console agent never takes over the
+/// installed service's pipe name.
+pub const DEV_PIPE_NAME: &str = r"\\.\pipe\pbs-agent-dev";
+
+/// Development mode: a custom data directory (`PBS_AGENT_DATA_DIR`) is set.
+pub fn dev_mode() -> bool {
+    std::env::var_os("PBS_AGENT_DATA_DIR").is_some()
+}
+
+/// The pipe the service listens on and the tray connects to.
+pub fn pipe_name() -> &'static str {
+    if dev_mode() { DEV_PIPE_NAME } else { PIPE_NAME }
+}
 
 /// Upper bound for a single message (config + logs), protects the service.
 pub const MAX_MESSAGE: usize = 8 * 1024 * 1024;
@@ -73,10 +86,16 @@ pub fn call(req: &Request) -> Result<Response> {
 
 #[cfg(windows)]
 pub fn call_timeout(req: &Request, _timeout: Duration) -> Result<Response> {
+    call_pipe(pipe_name(), req)
+}
+
+/// Send one request over `pipe` (`PIPE_NAME` or `DEV_PIPE_NAME`).
+#[cfg(windows)]
+pub fn call_pipe(pipe: &str, req: &Request) -> Result<Response> {
     // Retry briefly while all pipe instances are busy.
     let mut attempt = 0;
     let file = loop {
-        match std::fs::OpenOptions::new().read(true).write(true).open(PIPE_NAME) {
+        match std::fs::OpenOptions::new().read(true).write(true).open(pipe) {
             Ok(f) => break f,
             Err(err) if err.raw_os_error() == Some(231) && attempt < 20 => {
                 // ERROR_PIPE_BUSY

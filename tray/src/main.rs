@@ -3,7 +3,7 @@
 //! * no arguments: show the status window and the tray icon
 //! * `--background`: start hidden in the tray (used at logon)
 //! * `--settings`: settings-only window (legacy; saving now elevates via `--apply-config`)
-//! * `--apply-config <file>`: elevated, windowless helper used by "Save changes"
+//! * `--apply-config <file> [--dev-pipe]`: elevated, windowless helper used by "Save changes"
 
 #![windows_subsystem = "windows"]
 
@@ -26,7 +26,8 @@ fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Elevated, windowless helper started by "Save changes" (see elevate.rs).
     if let Some(i) = args.iter().position(|a| a == "--apply-config") {
-        let code = args.get(i + 1).map(|p| elevate::run_apply(p)).unwrap_or(2);
+        let dev_pipe = args.iter().any(|a| a == "--dev-pipe");
+        let code = args.get(i + 1).map(|p| elevate::run_apply(p, dev_pipe)).unwrap_or(2);
         std::process::exit(code);
     }
     let background = args.iter().any(|a| a == "--background");

@@ -27,7 +27,10 @@ pub fn apply_elevated(req: &Request, parent_hwnd: isize) -> Result<(), String> {
     let data = serde_json::to_vec(req).map_err(|e| e.to_string())?;
     std::fs::write(&path, data).map_err(|e| format!("Could not prepare the settings: {e}"))?;
 
-    let outcome = crate::winutil::run_elevated_wait(&format!("--apply-config \"{}\"", path.display()), parent_hwnd);
+    // The elevated process doesn't inherit our environment, so pass the pipe choice along.
+    let dev = if ipc::dev_mode() { " --dev-pipe" } else { "" };
+    let outcome =
+        crate::winutil::run_elevated_wait(&format!("--apply-config \"{}\"{dev}", path.display()), parent_hwnd);
     let _ = std::fs::remove_file(&path);
     outcome?;
 
@@ -41,8 +44,9 @@ pub fn apply_elevated(req: &Request, parent_hwnd: isize) -> Result<(), String> {
     }
 }
 
-/// Elevated helper side (`--apply-config <file>`). Returns the process exit code.
-pub fn run_apply(path: &str) -> i32 {
+/// Elevated helper side (`--apply-config <file> [--dev-pipe]`). Returns the process exit code.
+pub fn run_apply(path: &str, dev_pipe: bool) -> i32 {
+    let pipe = if dev_pipe { ipc::DEV_PIPE_NAME } else { ipc::PIPE_NAME };
     let path = Path::new(path);
     let res = (|| -> Result<(), String> {
         let data = std::fs::read(path).map_err(|e| format!("Could not read the settings: {e}"))?;
@@ -52,7 +56,7 @@ pub fn run_apply(path: &str) -> i32 {
         if !matches!(req, Request::SetConfig { .. }) {
             return Err("Unsupported request.".into());
         }
-        match ipc::call(&req) {
+        match ipc::call_pipe(pipe, &req) {
             Ok(Response::Ok) => Ok(()),
             Ok(Response::Error { message }) | Ok(Response::AccessDenied { message }) => Err(message),
             Ok(_) => Err("Unexpected response from the service.".into()),

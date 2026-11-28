@@ -2,6 +2,8 @@
 
 use std::os::windows::io::AsRawHandle;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -11,45 +13,115 @@ use tracing::{debug, error, info, warn};
 use windows::Win32::Foundation::HANDLE;
 
 use agent_common::config::ServerConfig;
-use agent_common::ipc::{MAX_MESSAGE, PIPE_NAME, Request, Response};
+use agent_common::ipc::{MAX_MESSAGE, Request, Response, pipe_name};
 use agent_common::state::Trigger;
 
 use crate::agent::Agent;
 use crate::security::{PIPE_SDDL, SecurityDescriptor, pipe_client_is_admin};
 
-fn create_instance(sd: &SecurityDescriptor, first: bool) -> Result<NamedPipeServer> {
+/// A client that hasn't sent its request line by then is dropped, so stuck
+/// clients can't use up the pipe instances.
+const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(10);
+const RETRY_MIN: Duration = Duration::from_secs(1);
+const RETRY_MAX: Duration = Duration::from_secs(30);
+
+fn create_instance(sd: &SecurityDescriptor, pipe: &str, first: bool) -> Result<NamedPipeServer> {
     let mut attrs = sd.attributes();
     let server = unsafe {
         ServerOptions::new()
             .first_pipe_instance(first)
             .reject_remote_clients(true)
             .max_instances(16)
-            .create_with_security_attributes_raw(PIPE_NAME, &mut attrs as *mut _ as *mut _)
+            .create_with_security_attributes_raw(pipe, &mut attrs as *mut _ as *mut _)
     }
-    .with_context(|| format!("unable to create pipe {PIPE_NAME}"))?;
+    .with_context(|| format!("unable to create pipe {pipe}"))?;
     Ok(server)
+}
+
+/// Decrements the active-client count when a handler finishes.
+struct ActiveGuard(Arc<AtomicUsize>);
+
+impl Drop for ActiveGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Create the next listening instance, retrying until it works or we shut down.
+///
+/// While no instance of ours is alive, insist on being the first instance:
+/// otherwise we could end up as an extra instance of a pipe someone else made.
+async fn listen(
+    sd: &SecurityDescriptor,
+    pipe: &str,
+    active: &AtomicUsize,
+    initial: bool,
+    shutdown: &mut watch::Receiver<bool>,
+) -> Option<NamedPipeServer> {
+    let mut delay = RETRY_MIN;
+    let mut failing = false;
+    loop {
+        let first = active.load(Ordering::SeqCst) == 0;
+        match create_instance(sd, pipe, first) {
+            Ok(server) => {
+                if initial || failing {
+                    info!("IPC listening on {pipe}");
+                }
+                return Some(server);
+            }
+            // A connection was just accepted and its instance is gone again: start over as first.
+            Err(_) if !first && active.load(Ordering::SeqCst) == 0 => continue,
+            Err(err) => {
+                if !failing {
+                    let hint = if first {
+                        " - another process may own the pipe name (a development agent started with `run`?)"
+                    } else {
+                        ""
+                    };
+                    error!("IPC unavailable, the tray can't reach the service: {err:#}{hint}. Retrying.");
+                    failing = true;
+                } else {
+                    debug!("IPC still unavailable: {err:#}");
+                }
+            }
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(delay) => {}
+            _ = shutdown.changed() => return None,
+        }
+        delay = (delay * 2).min(RETRY_MAX);
+    }
 }
 
 pub async fn serve(agent: Arc<Agent>, mut shutdown: watch::Receiver<bool>) -> Result<()> {
     let sd = SecurityDescriptor::from_sddl(PIPE_SDDL)?;
-    // first_pipe_instance: fail if someone else already owns the pipe name.
-    let mut server = create_instance(&sd, true)?;
-    info!("IPC listening on {PIPE_NAME}");
+    let pipe = pipe_name();
+    let active = Arc::new(AtomicUsize::new(0));
+
+    let Some(mut server) = listen(&sd, pipe, &active, true, &mut shutdown).await else {
+        return Ok(());
+    };
     loop {
         tokio::select! {
             res = server.connect() => {
                 if let Err(err) = res {
                     warn!("pipe connect failed: {err}");
-                    server = create_instance(&sd, false)?;
-                    continue;
+                    drop(server);
+                } else {
+                    active.fetch_add(1, Ordering::SeqCst);
+                    let guard = ActiveGuard(active.clone());
+                    let agent = agent.clone();
+                    tokio::spawn(async move {
+                        let _guard = guard;
+                        if let Err(err) = handle(server, agent).await {
+                            debug!("IPC client error: {err:#}");
+                        }
+                    });
                 }
-                let client = std::mem::replace(&mut server, create_instance(&sd, false)?);
-                let agent = agent.clone();
-                tokio::spawn(async move {
-                    if let Err(err) = handle(client, agent).await {
-                        debug!("IPC client error: {err:#}");
-                    }
-                });
+                server = match listen(&sd, pipe, &active, false, &mut shutdown).await {
+                    Some(s) => s,
+                    None => break,
+                };
             }
             _ = shutdown.changed() => break,
         }
@@ -61,7 +133,16 @@ async fn handle(pipe: NamedPipeServer, agent: Arc<Agent>) -> Result<()> {
     let raw = pipe.as_raw_handle() as isize; // HANDLE is !Send; keep the integer
     let mut reader = BufReader::new(pipe);
     let mut line = String::new();
-    (&mut reader).take(MAX_MESSAGE as u64).read_line(&mut line).await?;
+    let mut limited = (&mut reader).take(MAX_MESSAGE as u64);
+    match tokio::time::timeout(REQUEST_READ_TIMEOUT, limited.read_line(&mut line)).await {
+        Ok(res) => {
+            res?;
+        }
+        Err(_) => {
+            debug!("IPC client sent no request within {REQUEST_READ_TIMEOUT:?}, dropping it");
+            return Ok(());
+        }
+    }
     if line.trim().is_empty() {
         return Ok(());
     }
@@ -186,3 +267,4 @@ async fn test_connection(agent: &Agent, server: ServerConfig, new_secret: Option
         }
     }
 }
+

@@ -88,7 +88,10 @@ fn ensure_delayed_auto_start() {
 /// Run the agent until `stop` fires. Shared by the service and console mode.
 pub fn run_agent(mut stop: watch::Receiver<bool>) -> Result<()> {
     info!("{APP_NAME} {} starting (data: {})", agent_common::VERSION, paths::data_dir().display());
-    let custom_dir = std::env::var_os("PBS_AGENT_DATA_DIR").is_some();
+    let custom_dir = agent_common::ipc::dev_mode();
+    if custom_dir {
+        info!("custom PBS_AGENT_DATA_DIR: using the development pipe {}", agent_common::ipc::DEV_PIPE_NAME);
+    }
     if !backup_core::win::is_elevated() {
         tracing::warn!("not elevated: data directory ACL not enforced, VSS unavailable");
     } else if custom_dir {
@@ -102,15 +105,21 @@ pub fn run_agent(mut stop: watch::Receiver<bool>) -> Result<()> {
     rt.block_on(async {
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let sched = tokio::spawn(agent.clone().scheduler(shutdown_rx.clone()));
-        let ipc = tokio::spawn(crate::ipc_server::serve(agent.clone(), shutdown_rx));
+        let ipc = tokio::spawn({
+            let agent = agent.clone();
+            async move {
+                // Log right away: the service keeps running without IPC, and the
+                // tray then reports it as not running.
+                if let Err(err) = crate::ipc_server::serve(agent, shutdown_rx).await {
+                    error!("IPC server stopped: {err:#}");
+                }
+            }
+        });
         let _ = stop.wait_for(|s| *s).await;
         info!("stopping");
         let _ = shutdown_tx.send(true);
         let _ = sched.await;
-        match ipc.await {
-            Ok(Err(err)) => error!("IPC server: {err:#}"),
-            _ => {}
-        }
+        let _ = ipc.await;
     });
     agent.shutdown();
     info!("stopped");
