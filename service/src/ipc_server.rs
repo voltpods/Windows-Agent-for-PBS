@@ -210,6 +210,31 @@ async fn dispatch(req: Request, agent: &Arc<Agent>, is_admin: bool) -> Response 
     }
 }
 
+fn effective_port(port: u16) -> u16 {
+    if port == 0 { 8007 } else { port }
+}
+
+/// Pinned fingerprint as bytes (`None` = system trust store). `Err` if it doesn't parse.
+fn pinned(fingerprint: &str) -> Result<Option<[u8; 32]>> {
+    let fp = fingerprint.trim();
+    if fp.is_empty() { Ok(None) } else { agent_common::util_fs::parse_fingerprint(fp).map(Some) }
+}
+
+/// Whether `server` points at the saved server with the saved trust settings,
+/// i.e. whether the stored secret may be sent there by a non-admin. The
+/// fingerprint matters as much as the host: with a fingerprint of their own,
+/// a user who can redirect the host name would receive the token.
+fn same_target(saved: &ServerConfig, server: &ServerConfig) -> bool {
+    let same_fingerprint = match (pinned(&saved.fingerprint), pinned(&server.fingerprint)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    saved.host.eq_ignore_ascii_case(&agent_common::config::normalize_host(&server.host))
+        && effective_port(saved.port) == effective_port(server.port)
+        && saved.auth_id == server.auth_id.trim()
+        && same_fingerprint
+}
+
 /// Test a server configuration. The stored secret is only used against the
 /// stored server, so a non-admin cannot send it to a host of their choice.
 async fn test_connection(agent: &Agent, server: ServerConfig, new_secret: Option<String>, is_admin: bool) -> Response {
@@ -217,11 +242,10 @@ async fn test_connection(agent: &Agent, server: ServerConfig, new_secret: Option
     let secret = match new_secret.filter(|s| !s.trim().is_empty()) {
         Some(s) => s.trim().to_string(),
         None => {
-            let same_target = saved.host.eq_ignore_ascii_case(&agent_common::config::normalize_host(&server.host))
-                && saved.port == server.port
-                && saved.auth_id == server.auth_id.trim();
-            if !same_target && !is_admin {
-                return Response::Error { message: "Enter the token secret to test a different server.".into() };
+            if !is_admin && !same_target(&saved, &server) {
+                return Response::Error {
+                    message: "Enter the token secret to test a different server or certificate.".into(),
+                };
             }
             match saved.secret() {
                 Ok(s) => s,
@@ -268,3 +292,47 @@ async fn test_connection(agent: &Agent, server: ServerConfig, new_secret: Option
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn saved() -> ServerConfig {
+        ServerConfig {
+            host: "pbs.lan".into(),
+            port: 8007,
+            auth_id: "backup@pbs!agent".into(),
+            fingerprint: "ab:".repeat(31) + "ab",
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn same_target_requires_same_fingerprint() {
+        let s = saved();
+        let mut other = s.clone();
+        assert!(same_target(&s, &other));
+
+        other.fingerprint = "AB".repeat(32); // same bytes, different notation
+        assert!(same_target(&s, &other));
+
+        other.fingerprint = "cd:".repeat(31) + "cd";
+        assert!(!same_target(&s, &other), "a different pinned certificate must not get the stored secret");
+
+        other.fingerprint = String::new();
+        assert!(!same_target(&s, &other), "dropping the pin must not get the stored secret");
+
+        other.fingerprint = "not hex".into();
+        assert!(!same_target(&s, &other));
+    }
+
+    #[test]
+    fn same_target_normalizes_host_and_port() {
+        let s = saved();
+        let mut other = s.clone();
+        other.host = "https://PBS.lan:8007/".into();
+        other.port = 0;
+        assert!(same_target(&s, &other));
+        other.host = "evil.lan".into();
+        assert!(!same_target(&s, &other));
+    }
+}
