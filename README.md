@@ -18,9 +18,6 @@ Requires 64-bit Windows 10 or 11 and administrator rights to install. The instal
 
 All versions: [Releases](https://github.com/voltpods/Windows-Agent-for-PBS/releases)
 
-Design notes and the protocol details are in [PLAN.md](PLAN.md).
-
-
 
 ## Or... Build
 
