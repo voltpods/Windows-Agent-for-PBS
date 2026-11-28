@@ -19,7 +19,8 @@ use crate::catalog::CatalogWriter;
 use crate::exclude::Excluder;
 use crate::win::{
     FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
-    FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT, open_for_backup,
+    FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT, is_special_reparse_tag, open_for_backup,
+    reparse_tag,
 };
 
 const READ_BUF: usize = 1024 * 1024;
@@ -172,11 +173,22 @@ fn encode_entries<T: pxar::encoder::SeqWrite>(
         }
 
         let attrs = md.file_attributes();
-        if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 && md.file_type().is_symlink() {
-            // Symlinks and junctions (e.g. "Application Data") are not followed.
-            debug!("skipping reparse point {logical}");
-            ctx.stats.skipped += 1;
-            continue;
+        if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            if md.file_type().is_symlink() {
+                // Symlinks and junctions (e.g. "Application Data") are not followed.
+                debug!("skipping reparse point {logical}");
+                ctx.stats.skipped += 1;
+                continue;
+            }
+            // App execution aliases, sockets, WSL special files: nothing to read,
+            // and trying would log a warning for each one on every run.
+            if let Ok(tag) = reparse_tag(&real) {
+                if is_special_reparse_tag(tag) {
+                    debug!("skipping special file {logical} (reparse tag {tag:#x})");
+                    ctx.stats.skipped += 1;
+                    continue;
+                }
+            }
         }
         if attrs & (FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_OFFLINE) != 0 {
             // Cloud placeholders (OneDrive "online-only"): reading would download them.
