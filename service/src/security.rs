@@ -20,7 +20,12 @@ use windows::core::{HSTRING, PCWSTR};
 const DATA_DIR_SDDL: &str = "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 
 /// Pipe: SYSTEM/Administrators full access, interactive users read/write.
-pub const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)";
+/// The IU mask is `ipc::PIPE_CLIENT_ACCESS`, not GRGW: GENERIC_WRITE on a pipe
+/// includes FILE_CREATE_PIPE_INSTANCE, which would let any user add their own
+/// server instances and receive the tray's requests.
+/// OW (owner rights) lets whoever created the pipe add instances: SYSTEM for
+/// the service, the developer for an unelevated `run`.
+pub const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;0x12018b;;;IU)";
 
 /// An owned security descriptor parsed from SDDL.
 pub struct SecurityDescriptor(PSECURITY_DESCRIPTOR);
