@@ -25,7 +25,8 @@ crates/backup-core/       vss.rs (hand-written IVssBackupComponents vtable), enc
 service/                  main.rs (CLI), svc.rs (SCM, install/uninstall), agent.rs (state, scheduler,
                           job thread), ipc_server.rs (named pipe + admin check), security.rs (ACLs),
                           logging.rs
-tray/                     main.rs (flags), app.rs (all views), theme.rs (design tokens + widgets),
+tray/                     main.rs (flags), app.rs (shell + pages), theme.rs (design tokens + widgets),
+                          chrome.rs (custom caption), assets/fonts (Inter, JetBrains Mono),
                           shared.rs (poller, demo generator, status level), tray.rs (tray thread),
                           icons.rs, timefmt.rs, winutil.rs
 vendor/pxar/              pxar 1.0.1 + Windows shim (src/osext.rs). Upstream commit: UPSTREAM_COMMIT
@@ -61,8 +62,8 @@ With `PBS_AGENT_DATA_DIR` set, both the agent and the tray use `\\.\pipe\pbs-age
 Service CLI commands: `install`, `uninstall`, `run`, `backup`, `test`, `fingerprint HOST [PORT]`, `set-secret SECRET`, `config`, `write-icon PATH` (used by the MSI build). Set `PBS_AGENT_LOG=debug` for verbose logs.
 
 **Tray development flags:**
-- `--demo`: feeds the UI a simulated running backup and doesn't need the service. This is the way to work on the live or progress view.
-- `--page server|folders|schedule|history|logs`: opens straight onto that settings page.
+- `--demo`: feeds the UI a simulated running backup and doesn't need the service. This is the way to work on the live or progress view. `--demo-idle` is the same, but with nothing running.
+- `--page status|history|server|folders|schedule|logs`: opens straight onto that page.
 - `--background`: starts hidden (used by the logon Run key).
 - `--apply-config <file> [--dev-pipe]`: elevated, windowless helper. When the window isn't elevated, "Save changes" writes the `SetConfig` request to a temp file and starts this via UAC (`ShellExecuteExW` runas, then waits). The helper deletes the file, forwards **only** `SetConfig` to the service, and writes `<file>.result` (`ok`, or `error` followed by a newline and the message). Elevated processes don't inherit the caller's environment, so a dev window passes `--dev-pipe`. See `tray/src/elevate.rs`.
 - `--settings`: legacy settings-only window. The UI no longer opens it.
@@ -117,18 +118,23 @@ Full write-up in PLAN.md. In short:
 - `MajorUpgrade AllowSameVersionUpgrades="yes" Schedule="afterInstallInitialize"`: rebuild and reinstall works without bumping the version.
 - The MSI owns service install and removal. Delayed auto-start is set by the service itself (`ensure_delayed_auto_start`), because MSI's ServiceConfig table is unreliable. Don't mix the MSI with `pbs-agent-service install` on one machine.
 - The Start-menu shortcut is non-advertised, with an HKCU key path (ICE43/57). An `.exe`-sourced `Icon` would embed a second copy of the exe.
+- The UI is a custom dialog set, `PbsAgentUI`: a copy of WiX 5.0.2's `WixUI_InstallDir` flow with the folder page replaced by `OptionsDlg`. It has two options, `START_AT_LOGON` (the HKLM Run key, default on) and `DESKTOP_SHORTCUT` (Public desktop, default off). Each option is a conditional component. The choice is recorded as `HKLM\Software\PBS Agent\StartAtLogon` / `DesktopShortcut`, and on upgrade a `RegistrySearch` plus a `firstSequence` `SetProperty` restore it. A checkbox treats any non-empty value as ticked, so `0` is cleared to "unset".
 
-## UI design system (tray/src/theme.rs)
+## UI design system (tray/src/theme.rs, tray/src/chrome.rs)
 
-The user asked for **clean, no outlines, Proxmox orange, dark, dense, horizontal, no page scrolling**.
+Since 2026-11-29 the UI follows the user's **Homelab Manager** app (a Tk app; its look is the reference): dark, dense, flat, **1 px hairlines for structure, small corners**, mono figures, with its own title bar. The user chose to keep **Proxmox orange for actions**. Pages never scroll; only tables and the log viewer scroll inside their box.
 
-- **Colours:** GROUND `#17181A` < SURFACE `#202124` < RAISED `#2A2B2F` (HOVER `#33343A`, PRESSED `#3D3E44`). Text `#ECECEE`, MUTED `#9B9CA3`, FAINT `#6B6C73`. ORANGE `#E57000` is used **only** for actions, the running state, focus and links. Status: GREEN `#4FB26E`, AMBER `#D09A3A` (warnings, deliberately not orange), RED `#E5544B`.
-- Separation comes from tonal fills only. **No strokes or borders.** Focus is a 1.5 px orange ring.
-- Type: Segoe UI and Segoe UI Semibold, loaded from `%WINDIR%\Fonts` with egui fonts as fallback. One semibold headline per screen (30 px main, 20 px settings), body text 13.5 px.
-- Window: 780×420 (minimum 740×400), two columns (`theme::columns2`). Settings has a 150 px sidebar (`nav_item`, with an orange marker for the selected page). Content must fit: only the log viewer and the folder list scroll internally.
-- Widgets: `primary_button` (orange, 34 px high), `secondary_button`, `text_button` (muted, turns orange on hover), `link` (orange), `tab` (underline), `panel`, `row` (label left, value right), `progress`, `dot`, `pulse_dot`.
+- **Shell:** custom app bar (36 px, `CHROME`: logo, name, host, a live status chip in the middle, 46 px window buttons with a `#C42B1C` close hover), a 52 px icon rail (Status, History | Server, Folders, Schedule | Logs; the selected item gets `RAISE` plus an orange edge marker; dots mark problems, or unsaved edits on settings pages), the page, and a 26 px status bar. Page header: 19 px Inter Medium title, muted subtitle, actions on the right.
+- **Custom caption (`chrome.rs`):** the window keeps its native caption style (snap, shadow, animations, edge resize). A comctl32 subclass answers `WM_NCCALCSIZE` so the caption strip becomes client area (inset by the frame when maximised), and reports `HTTOP*` for the top resize strip in `WM_NCHITTEST`. Dragging the app bar sends `ViewportCommand::StartDrag`, and a double-click maximises. Also sets the DWM dark mode, small rounded corners and border colour. If installing the subclass fails, the standard caption stays and the bar draws no window buttons.
+- **Colours:** CHROME `#0A0E11` < BG `#101418` < SURF `#171B1F` < SURF2 `#1E2226` < RAISE `#292E34`. LINE `#33393E` (hairlines, outlines), SOFT `#25292E` (row dividers). Text `#E9EBEE`, MUTED `#A0A5AB`, FAINT `#767B80`. ORANGE `#E57000` **only** for actions, the running state, focus and links. Status: GREEN `#5CCB89`, AMBER `#EDCC48`, RED `#F75C61`, OFF `#6D7277`.
+- **Shape:** controls `R_CONTROL` = 4 px, containers `R_BOX` = 6 px. Outlined secondary buttons, filled orange primary, 30 px control height. Focus is a 1 px orange ring.
+- **Type:** Inter (Regular, Medium, SemiBold) and JetBrains Mono (Regular, Medium), bundled in `tray/assets/fonts` (OFL 1.1; the MSI installs both licence files). Icons come from Segoe Fluent Icons / Segoe MDL2 Assets, loaded from `%WINDIR%\Fonts` (not bundled). Body 13 px. Figures, times, paths and logs are mono.
+- **Widgets:** `button(Kind::Primary|Secondary|Danger|Ghost, icon, ...)`, `icon_button`, `link`, `toggle`, `chip`, `segmented`, `input`, `field`, `section`, `pill`, `dot`/`pulse_dot`, `progress`, `kpi_strip`, `table` (header strip, hairline rows, internal scroll), `banner` (coloured left edge), `boxed`, `columns2`.
+- Window: 820×470 requested; the client grows by the caption height once `chrome.rs` takes it over.
 - Motion: only the pulse while a backup is running. Repaint every 50 ms while running, and not otherwise.
-- Copy: sentence case, plain verbs, no `A · B` separators, no ALL CAPS labels. Status words: Protected / Backing up / Backed up with warnings / Last backup failed / Backup overdue / Not set up / Service not running.
+- Copy: sentence case, plain verbs. Status words: Protected / Backing up / Backed up with warnings / Last backup failed / Backup overdue / Not set up / Service not running.
+- **eframe ignores `ViewportBuilder::with_visible(false)`.** After painting the first frame it always calls `set_visible(true)`. So with `--background`, `App::logic` sends `ViewportCommand::Visible(false)` on the first frame. Viewport commands run after that show, within the same frame. The window is visible for about 10 ms, then hides.
+- **Never hold the `Shared` lock while calling a window function (`winutil::show`/`hide`) from the tray thread.** A cross-thread `ShowWindow` is a synchronous SendMessage. The UI thread repaints inside it, and `App::logic` locks `Shared`, so the two threads deadlock. Tray "Settings…" froze the app this way (2026-11-29, seen with Wait Chain Traversal).
 - The hidden-to-tray window doesn't get repaints on Windows. That's why the tray icon runs on its own thread with its own message pump, and shows or hides the window with `ShowWindow`.
 
 ## Known open issues and next steps

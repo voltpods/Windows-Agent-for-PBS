@@ -129,8 +129,9 @@ pub fn progress_fraction(st: &Status) -> Option<f32> {
 }
 
 /// `--demo`: feed the UI a simulated backup instead of polling the service.
+/// `--demo-idle`: the same history, but nothing running (the idle Status page).
 /// For UI development only; nothing is backed up.
-pub fn spawn_demo(shared: SharedRef) {
+pub fn spawn_demo(shared: SharedRef, idle: bool) {
     use agent_common::state::{Outcome, Progress, RunRecord, RunStats, Trigger};
     std::thread::Builder::new()
         .name("demo".into())
@@ -176,7 +177,7 @@ pub fn spawn_demo(shared: SharedRef) {
                 let step = 140 * 1024 * 1024 / 4 + (tick % 7) * 9 * 1024 * 1024;
                 done = (done + step).min(total + total / 50);
                 uploaded += step / 40;
-                let st = Status {
+                let mut st = Status {
                     version: agent_common::VERSION.into(),
                     configured: true,
                     running: true,
@@ -203,6 +204,10 @@ pub fn spawn_demo(shared: SharedRef) {
                     history: history.clone(),
                     ..Default::default()
                 };
+                if idle {
+                    st.running = false;
+                    st.progress = None;
+                }
                 {
                     let mut s = shared.lock().unwrap();
                     s.status = Some(st);

@@ -68,10 +68,15 @@ Double-click the MSI. It requires an administrator (UAC prompt) and installs:
 
 - `C:\Program Files\PBS Agent\` with both executables, LICENSE and README
 - the **PBSAgent** service (LocalSystem, automatic with delayed start, restarts on failure), started immediately
-- the tray app at logon for all users, and a **PBS Agent** Start menu entry
+- a **PBS Agent** Start menu entry
+- On the **Options** page:
+  - **Start PBS Agent when I sign in** (on by default): the tray icon starts hidden in the notification area for every user who signs in. Backups run on schedule either way, because the service always starts with Windows.
+  - **Add a shortcut to the desktop** (off by default): adds a shortcut to the Public desktop, so every user sees it.
 - On the last page, the "Launch PBS Agent" checkbox starts the tray right away.
 
-Silent install: `msiexec /i PBS-Agent-0.1.0-x64.msi /qn /l*v install.log`. With a silent install the tray starts at the next logon.
+An upgrade remembers both choices (they're recorded under `HKLM\Software\PBS Agent`).
+
+Silent install: `msiexec /i PBS-Agent-0.1.0-x64.msi /qn /l*v install.log`. With a silent install the tray starts at the next logon. Add `START_AT_LOGON=0` to skip the logon entry, or `DESKTOP_SHORTCUT=1` to add the desktop shortcut.
 Uninstall from Settings → Apps. `C:\ProgramData\PBSAgent` (configuration, history, logs) is kept; delete it by hand to remove everything.
 
 The service restricts `C:\ProgramData\PBSAgent` to SYSTEM and Administrators when it starts.

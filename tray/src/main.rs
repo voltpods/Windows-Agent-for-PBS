@@ -8,6 +8,7 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod chrome;
 mod elevate;
 mod icons;
 mod shared;
@@ -32,9 +33,10 @@ fn main() -> eframe::Result<()> {
     }
     let background = args.iter().any(|a| a == "--background");
     let settings_only = args.iter().any(|a| a == "--settings");
-    // Development aids: `--demo` simulates a running backup, `--page <name>`
+    // Development aids: `--demo` simulates a running backup (`--demo-idle`: an idle one), `--page <name>`
     // opens a given screen (main, server, folders, schedule, history, logs).
-    let demo = args.iter().any(|a| a == "--demo");
+    let demo_idle = args.iter().any(|a| a == "--demo-idle");
+    let demo = demo_idle || args.iter().any(|a| a == "--demo");
     let page = args.iter().position(|a| a == "--page").and_then(|i| args.get(i + 1)).cloned();
 
     if !settings_only && !demo && !winutil::acquire_single_instance() {
@@ -44,7 +46,7 @@ fn main() -> eframe::Result<()> {
 
     let shared = Arc::new(Mutex::new(Shared::default()));
     if demo {
-        shared::spawn_demo(shared.clone());
+        shared::spawn_demo(shared.clone(), demo_idle);
     } else {
         shared::spawn_poller(shared.clone());
     }
@@ -56,8 +58,10 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(title)
-            .with_inner_size([780.0, 420.0])
-            .with_min_inner_size([740.0, 400.0])
+            // Sizes before chrome.rs gives the caption strip to the client area,
+            // which then grows by the caption height (about 31 px at 100%).
+            .with_inner_size([820.0, 470.0])
+            .with_min_inner_size([780.0, 440.0])
             .with_visible(!background)
             .with_icon(icons::window_icon()),
         ..Default::default()
@@ -65,6 +69,6 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         title,
         options,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, shared, settings_only, page.as_deref())))),
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, shared, settings_only, page.as_deref(), background)))),
     )
 }
