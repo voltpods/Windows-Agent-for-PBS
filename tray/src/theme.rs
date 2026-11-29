@@ -1,6 +1,6 @@
-//! Visual theme: near-black chrome,
-//! cool charcoal surfaces, 1 px hairlines for structure, small corners,
-//! Inter for text and JetBrains Mono for figures, Segoe icon glyphs.
+//! Visual theme: near-black chrome, cool charcoal surfaces, 1 px hairlines
+//! for structure, small corners, Inter for text and JetBrains Mono for
+//! figures, Segoe icon glyphs.
 //!
 //! Colour has a job: Proxmox orange marks actions, the running state and
 //! focus; green / amber / red are status only. Everything else is neutral.
