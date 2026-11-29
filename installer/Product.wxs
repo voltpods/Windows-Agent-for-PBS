@@ -47,6 +47,33 @@
       <Directory Id="INSTALLFOLDER" Name="PBS Agent" />
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder" />
+    <!-- Per-machine install, so this is the Public desktop (every user sees the shortcut). -->
+    <StandardDirectory Id="DesktopFolder" />
+
+    <!-- Install options (the Options page, or the msiexec command line):
+           START_AT_LOGON=1    start the tray icon when a user signs in (default on)
+           DESKTOP_SHORTCUT=1  put a PBS Agent shortcut on the desktop (default off)
+         Pass an empty value or 0 to turn one off, e.g. msiexec /i PBS-Agent.msi START_AT_LOGON=0 /qn.
+         The service itself always starts with Windows; these only affect the tray app.
+         The choices are recorded under HKLM\Software\PBS Agent so an upgrade keeps them. -->
+    <Property Id="START_AT_LOGON" Value="1" Secure="yes" />
+    <Property Id="DESKTOP_SHORTCUT" Secure="yes" />
+    <Property Id="SAVED_START_AT_LOGON" Secure="yes">
+      <RegistrySearch Id="SavedStartAtLogon" Root="HKLM" Key="Software\PBS Agent" Name="StartAtLogon" Type="raw" Bitness="always64" />
+    </Property>
+    <Property Id="SAVED_DESKTOP_SHORTCUT" Secure="yes">
+      <RegistrySearch Id="SavedDesktopShortcut" Root="HKLM" Key="Software\PBS Agent" Name="DesktopShortcut" Type="raw" Bitness="always64" />
+    </Property>
+    <!-- Sequence="first": run in the UI sequence when there is one (so the checkboxes show the
+         restored choice and the user's edits are not overwritten later), otherwise in the
+         execute sequence (silent upgrades). A checkbox counts any non-empty value as ticked,
+         so "0" is turned into "unset" ([NO_VALUE] is never defined and formats to nothing). -->
+    <SetProperty Id="START_AT_LOGON" Value="[NO_VALUE]" Sequence="first" After="AppSearch"
+                 Condition="SAVED_START_AT_LOGON = &quot;#0&quot; OR START_AT_LOGON = &quot;0&quot;" />
+    <SetProperty Id="DESKTOP_SHORTCUT" Value="1" Sequence="first" After="AppSearch"
+                 Condition="SAVED_DESKTOP_SHORTCUT = &quot;#1&quot; AND NOT DESKTOP_SHORTCUT" />
+    <SetProperty Action="ClearDesktopShortcutZero" Id="DESKTOP_SHORTCUT" Value="[NO_VALUE]" Sequence="first" After="SetDESKTOP_SHORTCUT"
+                 Condition="DESKTOP_SHORTCUT = &quot;0&quot;" />
 
     <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
 
@@ -72,11 +99,20 @@
         <ServiceControl Id="PBSAgentServiceControl" Name="PBSAgent" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
       </Component>
 
-      <!-- Tray app: Start menu shortcut + start at logon for every user. -->
+      <!-- Tray app. -->
       <Component Id="TrayComponent" Bitness="always64">
         <File Id="TrayExe" Source="$(var.BinDir)\pbs-agent-tray.exe" KeyPath="yes" />
+      </Component>
+
+      <!-- Option START_AT_LOGON: start the tray (hidden, in the notification area) when any user signs in.
+           Exactly one of these two components is installed; both record the choice for upgrades. -->
+      <Component Id="TrayRunAtLogonComponent" Condition="START_AT_LOGON" Bitness="always64">
         <RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Run"
-                       Name="PBSAgentTray" Type="string" Value="&quot;[#TrayExe]&quot; --background" />
+                       Name="PBSAgentTray" Type="string" Value="&quot;[#TrayExe]&quot; --background" KeyPath="yes" />
+        <RegistryValue Root="HKLM" Key="Software\PBS Agent" Name="StartAtLogon" Type="integer" Value="1" />
+      </Component>
+      <Component Id="TrayNoRunAtLogonComponent" Condition="NOT START_AT_LOGON" Bitness="always64">
+        <RegistryValue Root="HKLM" Key="Software\PBS Agent" Name="StartAtLogon" Type="integer" Value="0" KeyPath="yes" />
       </Component>
 
       <!-- Start menu shortcut. Non-advertised, so its icon comes from the exe itself
@@ -92,8 +128,30 @@
         <RegistryValue Root="HKCU" Key="Software\PBS Agent" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
       </Component>
 
+      <!-- Option DESKTOP_SHORTCUT. Same HKCU key path pattern as the Start menu shortcut (ICE43/ICE57);
+           the HKLM marker that remembers the choice must live in its own component (ICE57). -->
+      <Component Id="DesktopShortcutComponent" Directory="DesktopFolder" Condition="DESKTOP_SHORTCUT" Bitness="always64">
+        <Shortcut Id="TrayDesktop"
+                  Name="PBS Agent"
+                  Description="Backup status and settings"
+                  Target="[#TrayExe]"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\PBS Agent" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <Component Id="DesktopShortcutMarkerComponent" Condition="DESKTOP_SHORTCUT" Bitness="always64">
+        <RegistryValue Root="HKLM" Key="Software\PBS Agent" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+
       <Component Id="LicenseComponent" Bitness="always64">
         <File Id="LicenseTxt" Source="$(var.DocsDir)\LICENSE" Name="LICENSE.txt" KeyPath="yes" />
+      </Component>
+      <!-- The tray embeds Inter and JetBrains Mono (SIL Open Font License 1.1), whose
+           licence text must accompany them. -->
+      <Component Id="InterLicenseComponent" Bitness="always64">
+        <File Id="InterLicense" Source="$(var.DocsDir)\tray\assets\fonts\Inter-LICENSE.txt" Name="Inter-LICENSE.txt" KeyPath="yes" />
+      </Component>
+      <Component Id="JetBrainsMonoLicenseComponent" Bitness="always64">
+        <File Id="JetBrainsMonoLicense" Source="$(var.DocsDir)\tray\assets\fonts\JetBrainsMono-OFL.txt" Name="JetBrainsMono-OFL.txt" KeyPath="yes" />
       </Component>
       <Component Id="ReadmeComponent" Bitness="always64">
         <File Id="ReadmeMd" Source="$(var.DocsDir)\README.md" Name="README.md" KeyPath="yes" />
@@ -114,7 +172,7 @@
                            RebootPrompt="no"
                            Timeout="3" />
 
-    <!-- UI: license + install, with "Launch PBS Agent" on the final page.
+    <!-- UI: Welcome, License, Options, Ready to install, with "Launch PBS Agent" on the final page.
          The launch runs in the (non-elevated) UI process, so the tray starts as the user. -->
     <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch PBS Agent" />
@@ -122,10 +180,73 @@
     <Property Id="WixShellExecTarget" Value="[#TrayExe]" />
     <CustomAction Id="LaunchTray" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixShellExec" Impersonate="yes" />
 
-    <UI>
-      <ui:WixUI Id="WixUI_Minimal" />
+    <UIRef Id="PbsAgentUI" />
+  </Package>
+
+  <!-- The stock WixUI_InstallDir flow (WiX 5.0.2, copied from its wixlib) with the folder page
+       replaced by an Options page. Maintenance (repair / remove) is unchanged. -->
+  <Fragment>
+    <UI Id="PbsAgentUI">
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Tahoma" Size="8" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Tahoma" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Tahoma" Size="9" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+      <Property Id="ARPNOMODIFY" Value="1" />
+
+      <DialogRef Id="DiskCostDlg" />
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+
+      <Dialog Id="OptionsDlg" Width="370" Height="270" Title="!(loc.InstallDirDlg_Title)">
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)" />
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.InstallDirDlgBannerBitmap)" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="200" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Options" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="Choose how PBS Agent is set up on this computer." />
+
+        <Control Id="StartAtLogon" Type="CheckBox" X="20" Y="60" Width="330" Height="17" Property="START_AT_LOGON" CheckBoxValue="1"
+                 Text="Start PBS Agent when I sign in" />
+        <Control Id="StartAtLogonNote" Type="Text" X="33" Y="77" Width="317" Height="26" NoPrefix="yes"
+                 Text="Shows the backup status icon in the notification area for every user. Backups run on schedule either way." />
+        <Control Id="DesktopShortcut" Type="CheckBox" X="20" Y="110" Width="330" Height="17" Property="DESKTOP_SHORTCUT" CheckBoxValue="1"
+                 Text="Add a shortcut to the desktop" />
+      </Dialog>
+
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="LicenseAgreementDlg" Condition="NOT Installed" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Condition="Installed AND PATCH" />
+
+      <Publish Dialog="LicenseAgreementDlg" Control="Print" Event="DoAction" Value="WixUIPrintEula_$(sys.BUILDARCHSHORT)" />
+      <Publish Dialog="LicenseAgreementDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" />
+      <Publish Dialog="LicenseAgreementDlg" Control="Next" Event="NewDialog" Value="OptionsDlg" Condition="LicenseAccepted = &quot;1&quot;" />
+
+      <Publish Dialog="OptionsDlg" Control="Back" Event="NewDialog" Value="LicenseAgreementDlg" />
+      <Publish Dialog="OptionsDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" />
+
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="OptionsDlg" Order="1" Condition="NOT Installed" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2" Condition="Installed AND NOT PATCH" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="2" Condition="Installed AND PATCH" />
+
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
+
       <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchTray"
                Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
     </UI>
-  </Package>
+    <UIRef Id="WixUI_Common" />
+    <UIRef Id="WixUI_ErrorProgressText" />
+  </Fragment>
 </Wix>

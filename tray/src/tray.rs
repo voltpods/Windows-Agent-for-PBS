@@ -111,17 +111,31 @@ fn run(shared: SharedRef) -> anyhow::Result<()> {
 }
 
 fn show_window(shared: &SharedRef, settings: bool) {
-    let mut s = shared.lock().unwrap();
-    if settings {
-        s.open_settings = true;
-    }
-    winutil::show(s.hwnd);
-    s.repaint();
+    let hwnd = {
+        let mut s = shared.lock().unwrap();
+        if settings {
+            s.open_settings = true;
+        }
+        s.repaint();
+        s.hwnd
+    };
+    show_unlocked(hwnd);
 }
 
 fn notify_error(shared: &SharedRef, msg: &str) {
-    let mut s = shared.lock().unwrap();
-    s.flash = Some(msg.to_string());
-    winutil::show(s.hwnd);
-    s.repaint();
+    let hwnd = {
+        let mut s = shared.lock().unwrap();
+        s.flash = Some(msg.to_string());
+        s.repaint();
+        s.hwnd
+    };
+    show_unlocked(hwnd);
+}
+
+/// Show the egui window from this (tray) thread. Never call this while holding
+/// the `Shared` lock: `ShowWindow` on another thread's window is a synchronous
+/// SendMessage, the UI thread repaints inside it (eframe paints on resize), and
+/// `App::logic` then waits for the lock: a deadlock that froze the whole app.
+fn show_unlocked(hwnd: isize) {
+    winutil::show(hwnd);
 }

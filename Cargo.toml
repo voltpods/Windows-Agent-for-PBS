@@ -3,10 +3,10 @@ resolver = "3"
 members = ["crates/common", "crates/pbs-client", "crates/backup-core", "service", "tray"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.2"
 edition = "2024"
 license = "AGPL-3.0-or-later"
-authors = ["PBS Agent contributors"]
+authors = ["voltpods"]
 
 [profile.release]
 lto = "thin"
