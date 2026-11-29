@@ -30,7 +30,7 @@ cargo build --release
 cargo test --workspace
 ```
 
-![Settings - Folder](.gitimages/configure-serverpage0.1.0.png)
+<img width="1540" height="942" alt="Screenshot 2026-11-29 152355" src="https://github.com/user-attachments/assets/c414cc3a-e134-4e9e-9c20-571b36c01d21" />
 
 ## 1. Prepare the Proxmox Backup Server
 
