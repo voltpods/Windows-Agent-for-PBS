@@ -1,4 +1,4 @@
-//! Visual theme, modelled on the Homelab Manager design: near-black chrome,
+//! Visual theme: near-black chrome,
 //! cool charcoal surfaces, 1 px hairlines for structure, small corners,
 //! Inter for text and JetBrains Mono for figures, Segoe icon glyphs.
 //!

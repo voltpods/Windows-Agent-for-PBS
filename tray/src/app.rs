@@ -1,4 +1,4 @@
-//! The egui window, laid out like the Homelab Manager desktop app: a custom
+//! The egui window: a custom
 //! app bar (the window caption, see chrome.rs), an icon rail on the left, the
 //! page, and a status bar along the bottom.
 //!

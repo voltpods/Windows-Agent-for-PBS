@@ -122,7 +122,7 @@ Full write-up in PLAN.md. In short:
 
 ## UI design system (tray/src/theme.rs, tray/src/chrome.rs)
 
-Since 2026-11-29 the UI follows the user's **Homelab Manager** app (a Tk app; its look is the reference): dark, dense, flat, **1 px hairlines for structure, small corners**, mono figures, with its own title bar. The user chose to keep **Proxmox orange for actions**. Pages never scroll; only tables and the log viewer scroll inside their box.
+Dark, dense, flat, **1 px hairlines for structure, small corners**, mono figures, with its own title bar. **Proxmox orange for actions**. Pages never scroll; only tables and the log viewer scroll inside their box.
 
 - **Shell:** custom app bar (36 px, `CHROME`: logo, name, host, a live status chip in the middle, 46 px window buttons with a `#C42B1C` close hover), a 52 px icon rail (Status, History | Server, Folders, Schedule | Logs; the selected item gets `RAISE` plus an orange edge marker; dots mark problems, or unsaved edits on settings pages), the page, and a 26 px status bar. Page header: 19 px Inter Medium title, muted subtitle, actions on the right.
 - **Custom caption (`chrome.rs`):** the window keeps its native caption style (snap, shadow, animations, edge resize). A comctl32 subclass answers `WM_NCCALCSIZE` so the caption strip becomes client area (inset by the frame when maximised), and reports `HTTOP*` for the top resize strip in `WM_NCHITTEST`. Dragging the app bar sends `ViewportCommand::StartDrag`, and a double-click maximises. Also sets the DWM dark mode, small rounded corners and border colour. If installing the subclass fails, the standard caption stays and the bar draws no window buttons.
