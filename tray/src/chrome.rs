@@ -7,8 +7,6 @@
 //! (see `App::app_bar`): dragging it moves the window, a double-click
 //! maximises it, and its own buttons minimise, maximise and close.
 //!
-//! The same technique as the Homelab Manager client's title bar.
-//!
 //! The subclass must be installed on the thread that owns the window (the UI
 //! thread, from `App::new`). Its window procedure must never lock `Shared`.
 

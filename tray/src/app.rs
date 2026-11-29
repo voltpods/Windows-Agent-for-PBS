@@ -1,6 +1,5 @@
-//! The egui window, laid out like the Homelab Manager desktop app: a custom
-//! app bar (the window caption, see chrome.rs), an icon rail on the left, the
-//! page, and a status bar along the bottom.
+//! The egui window: a custom app bar (the window caption, see chrome.rs),
+//! an icon rail on the left, the page, and a status bar along the bottom.
 //!
 //! Visual language (see theme.rs): near-black chrome, cool charcoal surfaces,
 //! 1 px hairlines for structure, small corners, mono figures. Proxmox orange
