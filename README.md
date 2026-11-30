@@ -8,7 +8,9 @@ Back up Windows folders to a **Proxmox Backup Server** on a schedule. It has a t
 - Each folder becomes a `.pxar` archive with a catalog, so individual files can be browsed and downloaded in the PBS web UI.
 - Runs as a Windows service (LocalSystem). It backs up even when nobody is logged in.
 
+
 ![PBS Agent main window](.gitimages/status-running0.1.3.png)
+
 
 ## Download
 
@@ -29,6 +31,7 @@ cargo build --release
 # target\release\pbs-agent-tray.exe      (tray app)
 cargo test --workspace
 ```
+
 
 ![Settings - Folder](.gitimages/server0.1.3.png)
 
