@@ -135,7 +135,13 @@ fn console_backup() -> Result<()> {
     let _ = reporter.join();
     let outcome = result?;
     println!("\nSnapshot:  {}", outcome.snapshot);
-    println!("Files:     {} ({} dirs, {} skipped, {} errors)", outcome.stats.files, outcome.stats.dirs, outcome.stats.skipped, outcome.stats.errors);
+    println!(
+        "Files:     {} ({} dirs, {} links, {} skipped, {} errors)",
+        outcome.stats.files, outcome.stats.dirs, outcome.stats.links, outcome.stats.skipped, outcome.stats.errors
+    );
+    if outcome.stats.online_only > 0 {
+        println!("Online:    {} online-only files not backed up (stored in the cloud)", outcome.stats.online_only);
+    }
     println!("Size:      {}", format_bytes(outcome.stats.total_bytes));
     println!("New data:  {} ({} after compression)", format_bytes(outcome.stats.new_bytes), format_bytes(outcome.stats.uploaded_bytes));
     println!("Reused:    {}", format_bytes(outcome.stats.reused_bytes));

@@ -84,6 +84,10 @@ pub struct RunStats {
     pub dirs: u64,
     pub skipped: u64,
     pub errors: u64,
+    /// Symlinks and junctions stored as links.
+    pub links: u64,
+    /// Cloud "online-only" files not backed up (their data lives in the cloud).
+    pub online_only: u64,
     /// Total size of the archive streams.
     pub total_bytes: u64,
     /// Bytes of chunks that had to be uploaded (before compression).

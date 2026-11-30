@@ -831,13 +831,18 @@ fn idle_figures(ui: &mut egui::Ui, st: &Status) {
         }
     };
     let next = st.next_run.map(|n| absolute(n.with_timezone(&Local))).unwrap_or_else(|| "Not scheduled".into());
-    let (uploaded, uploaded_sub, files) = match &st.last_success {
+    let (uploaded, uploaded_sub, files, files_sub) = match &st.last_success {
         Some(r) => (
             format_bytes(r.stats.uploaded_bytes),
             format!("of {} read", format_bytes(r.stats.total_bytes)),
             thousands(r.stats.files),
+            if r.stats.online_only > 0 {
+                format!("{} online-only not included", thousands(r.stats.online_only))
+            } else {
+                "in the last backup".to_string()
+            },
         ),
-        None => ("-".into(), String::new(), "-".into()),
+        None => ("-".into(), String::new(), "-".into(), "in the last backup".to_string()),
     };
     theme::kpi_strip(
         ui,
@@ -845,7 +850,7 @@ fn idle_figures(ui: &mut egui::Ui, st: &Status) {
             Kpi { label: "Last backup".into(), value: last_value, sub: last_sub, color: last_color },
             Kpi { label: "Next backup".into(), value: next, sub: st.schedule.clone(), color: TEXT },
             Kpi { label: "Last upload".into(), value: uploaded, sub: uploaded_sub, color: TEXT },
-            Kpi { label: "Files".into(), value: files, sub: "in the last backup".into(), color: TEXT },
+            Kpi { label: "Files".into(), value: files, sub: files_sub, color: TEXT },
         ],
     );
     if let Some(r) = st.last_run.as_ref().filter(|r| r.outcome != Outcome::Success) {
@@ -894,7 +899,7 @@ fn history_table(ui: &mut egui::Ui, id: &str, runs: &[RunRecord], max_h: f32, fu
             }
             (_, "Result") => {
                 let pill = theme::pill(ui, outcome_text(r.outcome), outcome_color(r.outcome));
-                if r.outcome != Outcome::Success {
+                if r.outcome != Outcome::Success || r.stats.online_only > 0 {
                     pill.on_hover_text(&r.message);
                 }
             }
@@ -1270,19 +1275,29 @@ fn folders_form(ui: &mut egui::Ui, s: &mut SettingsState) {
     let left_w = ((ui.available_width() - 24.0) * 0.58).floor();
     let exclude_text = &mut s.exclude_text;
     let b = &mut s.config.backup;
+    let keep = KeepOptions {
+        acls: &mut b.preserve_acls,
+        streams: &mut b.preserve_streams,
+        symlinks: &mut b.store_symlinks,
+        online_only: &mut b.download_online_only,
+        online_limit_mb: b.online_only_limit_mb,
+    };
+    let sources = &mut b.sources;
     theme::columns2(
         ui,
         left_w,
         24.0,
         |ui| {
-            if b.sources.is_empty() {
+            let keep_h = 84.0;
+            if sources.is_empty() {
                 theme::boxed(ui, Margin::symmetric(14, 12), |ui| {
                     ui.label(muted("No folders yet. Add a folder, or back up every user profile:"));
                     ui.add_space(4.0);
                     if theme::link(ui, r"Add C:\Users").clicked() {
-                        b.sources.push(Source { path: r"C:\Users".into(), archive: "users".into() });
+                        sources.push(Source { path: r"C:\Users".into(), archive: "users".into() });
                     }
                 });
+                keep_options(ui, keep);
                 return;
             }
             let mut remove = None;
@@ -1291,8 +1306,7 @@ fn folders_form(ui: &mut egui::Ui, s: &mut SettingsState) {
                 Col { title: "Archive name", width: 150.0, right: false },
                 Col { title: "", width: 40.0, right: true },
             ];
-            let h = ui.available_height();
-            let sources = &mut b.sources;
+            let h = (ui.available_height() - keep_h).max(80.0);
             theme::table(ui, "folders", &cols, sources.len(), h, |ui, row, col| {
                 let src = &mut sources[row];
                 match col {
@@ -1317,8 +1331,9 @@ fn folders_form(ui: &mut egui::Ui, s: &mut SettingsState) {
                 }
             });
             if let Some(i) = remove {
-                b.sources.remove(i);
+                sources.remove(i);
             }
+            keep_options(ui, keep);
         },
         |ui| {
             theme::section(ui, "Skip");
@@ -1348,6 +1363,37 @@ fn folders_form(ui: &mut egui::Ui, s: &mut SettingsState) {
             });
         },
     );
+}
+
+/// The "Also keep" toggles (borrowed fields of `BackupConfig`, so the other
+/// column can keep its own borrows).
+struct KeepOptions<'a> {
+    acls: &'a mut bool,
+    streams: &'a mut bool,
+    symlinks: &'a mut bool,
+    online_only: &'a mut bool,
+    online_limit_mb: u64,
+}
+
+/// Windows metadata and cloud-file options, below the folder list.
+fn keep_options(ui: &mut egui::Ui, k: KeepOptions) {
+    ui.add_space(10.0);
+    theme::section(ui, "Also keep");
+    egui::Grid::new("keep_options").num_columns(2).spacing(vec2(24.0, 4.0)).show(ui, |ui| {
+        theme::toggle(ui, k.acls, "Permissions")
+            .on_hover_text("Owner and access control list (ACL) of every file and folder");
+        theme::toggle(ui, k.symlinks, "Symlinks and junctions")
+            .on_hover_text("Stored as links. Their targets are never followed.");
+        ui.end_row();
+        theme::toggle(ui, k.streams, "Alternate data streams")
+            .on_hover_text("Extra NTFS streams up to 64 KiB each, such as the \"downloaded from the internet\" mark");
+        theme::toggle(ui, k.online_only, "Online-only cloud files").on_hover_text(format!(
+            "Download OneDrive \"online-only\" files to back them up, then free the space again. \
+             Up to {} per backup. Off: they're left out, since their data is in the cloud.",
+            format_bytes(k.online_limit_mb.saturating_mul(1024 * 1024))
+        ));
+        ui.end_row();
+    });
 }
 
 fn schedule_form(ui: &mut egui::Ui, s: &mut SettingsState) {

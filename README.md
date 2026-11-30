@@ -8,7 +8,9 @@ Back up Windows folders to a **Proxmox Backup Server** on a schedule. It has a t
 - Each folder becomes a `.pxar` archive with a catalog, so individual files can be browsed and downloaded in the PBS web UI.
 - Runs as a Windows service (LocalSystem). It backs up even when nobody is logged in.
 
-<img width="1538" height="934" alt="Screenshot 2026-11-29 152034" src="https://github.com/user-attachments/assets/1d65842f-c0b1-45c5-b955-6be018558f95" />
+
+![PBS Agent main window](.gitimages/status-running0.1.3.png)
+
 
 ## Download
 
@@ -30,7 +32,8 @@ cargo build --release
 cargo test --workspace
 ```
 
-<img width="1540" height="942" alt="Screenshot 2026-11-29 152355" src="https://github.com/user-attachments/assets/c414cc3a-e134-4e9e-9c20-571b36c01d21" />
+
+![Settings - Folder](.gitimages/server0.1.3.png)
 
 ## 1. Prepare the Proxmox Backup Server
 
@@ -106,6 +109,11 @@ fingerprint = "ab:cd:...:ef"
 [backup]
 sources = [{ path = 'C:\Users', archive = "users" }, { path = 'D:\Projects', archive = "" }]
 exclude = ['*\Downloads', '*.iso']
+preserve_acls = true           # owner + ACL of each file and folder
+preserve_streams = true        # alternate data streams up to 64 KiB each
+store_symlinks = true          # symlinks and junctions stored as links, never followed
+download_online_only = false   # OneDrive "online-only" files: download, back up, free again
+online_only_limit_mb = 10240   # per-backup cap for those downloads
 
 [schedule]
 kind = "daily"     # daily | weekly | interval
@@ -148,11 +156,20 @@ The agent only backs up for now. To restore:
 ## Current limitations
 
 - File level only: no bare-metal or volume image backup yet.
-- Windows ACLs, alternate data streams and file attributes other than read-only are not preserved.
-- Symlinks and junctions are skipped, not followed. OneDrive "online-only" files are skipped, so they don't trigger downloads.
+- Windows metadata is backed up, but only a future in-app restore will write it back on Windows. That covers permissions (owner and DACL, not the audit SACL), NTFS attributes, creation time, alternate data streams and the link type of symlinks and junctions. They are stored as pxar extended attributes under the ntfs-3g names (`system.ntfs_acl`, `system.ntfs_attrib`, `system.ntfs_crtime`, `system.ntfs_reparse_data`, `user.<stream>`), so a Linux restore onto an ntfs-3g mount can apply them. Permissions refer to SIDs, which only resolve on the same machine or domain.
+- Alternate data streams larger than 64 KiB are skipped, with a warning.
+- OneDrive "online-only" files are left out by default (their data is in the cloud), and the run summary counts them. With `download_online_only` they are read from the live folder and freed again afterwards. That needs the user's OneDrive client to be running. They can't be read from a VSS snapshot, so they are not point-in-time consistent with the rest.
 - No client-side encryption yet.
 - No in-app restore yet.
 
 ## License
 
 AGPL-3.0-or-later. This project includes a vendored copy of the [pxar](https://git.proxmox.com/?p=pxar.git) crate and ports of format code from proxmox-backup, © Proxmox Server Solutions GmbH, AGPL-3.0. See `vendor/pxar/` and `LICENSE`.
+
+
+## Photos
+![PBS Agent main window](.gitimages/status-running0.1.3.png)
+![Settings - Folder](.gitimages/server0.1.3.png)
+![Settings - Folder](.gitimages/folders0.1.3.png)
+![Settings - Folder](.gitimages/history0.1.3.png)
+![Settings - Folder](.gitimages/schedule0.1.3.png)
