@@ -115,6 +115,17 @@ pub struct BackupConfig {
     pub use_vss: bool,
     /// Upload chunks in parallel (HTTP/2 streams in flight).
     pub upload_concurrency: usize,
+    /// Store each file's security descriptor (owner, group, DACL) as `system.ntfs_acl`.
+    pub preserve_acls: bool,
+    /// Store alternate data streams (up to 64 KiB each) as `user.<stream>` xattrs.
+    pub preserve_streams: bool,
+    /// Store symlinks and junctions as links (never followed). Off = skip them.
+    pub store_symlinks: bool,
+    /// Read cloud "online-only" files (OneDrive etc.) from the live folder,
+    /// which downloads them, then free the local copy again. Off = skip them.
+    pub download_online_only: bool,
+    /// Per-run cap on online-only data downloaded, in MiB.
+    pub online_only_limit_mb: u64,
 }
 
 impl Default for BackupConfig {
@@ -126,6 +137,11 @@ impl Default for BackupConfig {
             default_excludes: true,
             use_vss: true,
             upload_concurrency: 8,
+            preserve_acls: true,
+            preserve_streams: true,
+            store_symlinks: true,
+            download_online_only: false,
+            online_only_limit_mb: 10 * 1024,
         }
     }
 }

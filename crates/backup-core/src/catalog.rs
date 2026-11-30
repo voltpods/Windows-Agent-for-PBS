@@ -14,6 +14,7 @@ pub const PROXMOX_CATALOG_FILE_MAGIC_1_0: [u8; 8] = [145, 253, 96, 249, 196, 103
 enum Attr {
     Directory { start: u64 },
     File { size: u64, mtime: i64 },
+    Symlink,
 }
 
 struct Entry {
@@ -68,6 +69,10 @@ impl CatalogWriter {
             .push(Entry { name: name.as_bytes().to_vec(), attr: Attr::File { size, mtime } });
     }
 
+    pub fn add_symlink(&mut self, name: &str) {
+        self.stack.last_mut().unwrap().entries.push(Entry { name: name.as_bytes().to_vec(), attr: Attr::Symlink });
+    }
+
     /// Finish and return the encoded catalog.
     pub fn finish(mut self) -> Result<Vec<u8>> {
         if self.stack.len() != 1 {
@@ -99,6 +104,12 @@ fn encode_dir(dir: Dir, pos: u64) -> (Vec<u8>, Vec<u8>) {
                 table.extend_from_slice(&e.name);
                 encode_u64(&mut table, size);
                 encode_i64(&mut table, mtime);
+            }
+            Attr::Symlink => {
+                // Type and name only, like every non-file, non-directory entry.
+                table.push(b'l');
+                encode_u64(&mut table, e.name.len() as u64);
+                table.extend_from_slice(&e.name);
             }
         }
     }

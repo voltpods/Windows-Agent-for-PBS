@@ -21,6 +21,7 @@ crates/pbs-client/        PBS protocol: blob.rs (DataBlob), chunker.rs (buzhash)
                           manifest.rs, tls.rs (fingerprint pinning), http.rs (REST),
                           backup.rs (HTTP/1.1 upgrade -> h2 session, pipelined chunk upload)
 crates/backup-core/       vss.rs (hand-written IVssBackupComponents vtable), encode.rs (walker -> pxar),
+                          winmeta.rs (security descriptors, ADS, reparse data, cloud unpin),
                           catalog.rs, exclude.rs (globset), win.rs (privileges, long paths), job.rs
 service/                  main.rs (CLI), svc.rs (SCM, install/uninstall), agent.rs (state, scheduler,
                           job thread), ipc_server.rs (named pipe + admin check), security.rs (ACLs),
@@ -74,7 +75,7 @@ Service CLI commands: `install`, `uninstall`, `run`, `backup`, `test`, `fingerpr
 
 Take screenshots and look at them. Don't guess from the code.
 
-- Capture with **`PrintWindow(hwnd, hdc, PW_RENDERFULLCONTENT=2)`**. That works even when the window is behind the user's editor; Windows blocks focus stealing, so `CopyFromScreen` grabs whatever is in front. Call `SetProcessDPIAware()` first, because the display is scaled 125%. A 780×420 logical window is about 993×572 physical pixels.
+- Capture with **`PrintWindow(hwnd, hdc, PW_RENDERFULLCONTENT=2)`**. That works even when the window is behind the user's editor; Windows blocks focus stealing, so `CopyFromScreen` grabs whatever is in front. Call `SetProcessDPIAware()` first, or a scaled display gives a cropped capture. Captures are in physical pixels, so expect them to be larger than the logical window size at scaling above 100%.
 - Use `Start-Process ... -WindowStyle Minimized` plus `--page`/`--demo` to capture each screen without disturbing the user. Avoid synthesising mouse clicks: it was unreliable, and it moves the user's cursor.
 - PowerShell's execution policy blocks `powershell -File script.ps1` from bash. Run helper `.ps1` files from the PowerShell tool with `& "path\script.ps1"`.
 
@@ -99,6 +100,17 @@ Full write-up in PLAN.md. In short:
 - Incremental: `GET previous?archive-name=index.json.blob`, then `GET previous?archive-name=<x>.didx`. Downloading the previous index registers its chunks as known on the server.
 - The catalog is `catalog.pcat1.didx`, with one top-level directory per archive named `<archive>.pxar.didx`. It's needed for file browsing in the PBS web UI.
 - Backup needs only DatastoreBackup. **Agents never prune or delete snapshots (product decision, 2026-11-27).** Retention is a PBS prune job on the datastore. Don't add prune or delete API calls.
+
+## Windows metadata in pxar (encode.rs, winmeta.rs)
+
+Stored as pxar xattrs using **ntfs-3g names and layouts**, so a Linux restore onto ntfs-3g can apply them and a future Windows restore knows what to write back. Treat the names as a stable on-disk format:
+- `system.ntfs_acl`: self-relative security descriptor (owner, group, DACL; no SACL), from `GetKernelObjectSecurity`.
+- `system.ntfs_attrib`: `FILE_ATTRIBUTE_*` as LE u32. `system.ntfs_crtime`: creation time, LE u64 (100 ns ticks since 1601). Both are always stored.
+- `user.<stream>`: alternate data stream contents (no `:$DATA` suffix). A stream over about 64 KiB (pxar's `MAX_XATTR_LEN`) is skipped with a warning. Never added to symlinks.
+- Symlinks, junctions and WSL symlinks become pxar symlinks (target with `/`, never followed), plus `system.ntfs_reparse_data` with the raw `REPARSE_DATA_BUFFER`. The catalog gets an `l` entry.
+- xattrs are sorted by name for stable archives.
+- Cloud placeholders (`RECALL_ON_*`/`OFFLINE`) are counted in `RunStats::online_only`. That's not a warning. With `download_online_only` they are read from the **live** path (hydration can't happen in a VSS snapshot), then set `UNPINNED` unless they were pinned.
+- `encode_file` reads the first block before creating the pxar entry: a file that can't be read at all is left out with a warning, not stored as zeros.
 
 ## Invariants: don't break these
 
@@ -140,13 +152,14 @@ Dark, dense, flat, **1 px hairlines for structure, small corners**, mono figures
 ## Known open issues and next steps
 
 - **Bug:** `AgentState::load` (and, similarly, `Config::load` with a BOM) silently returns defaults on a parse error, and the agent then overwrites `state.json`. It should strip a BOM, keep a `.bak` copy of an unreadable file, and log a warning.
-- Verified against a real PBS 3.4.9 (2026-11-27): connection, full backup, VSS, incremental (0 B re-uploaded), and saving settings through UAC. Also verified: browsing and restoring files in the PBS UI (catalog). Still unverified: a large dataset and service install via the MSI. Checklist in PLAN.md.
-- PBS token gotcha: a token's effective rights are its own ACL **and** its user's. Grant the role to both, or turn off Privilege Separation. The datastore field takes the name (`BackupStore`); the ACL path `/datastore/BackupStore` is normalised away.
+- Verified against a real PBS 3.4: connection, full backup, VSS, incremental (0 B re-uploaded), saving settings through UAC, and browsing and restoring files in the PBS UI (catalog). Not yet verified: a large dataset, service install via the MSI on a clean machine, and the Windows metadata (ACLs, streams, links) from a service run.
+- PBS token gotcha: a token's effective rights are its own ACL **and** its user's. Grant the role to both, or turn off Privilege Separation. The datastore field takes the name (`store1`); the ACL path `/datastore/store1` is normalised away.
 - Roadmap: client-side encryption, in-app restore, retry after failure, wake timers, code signing (`build-msi.ps1 -CertThumbprint`), and volume image backups (`.img.fidx`).
 - The MSI in `dist\` is only as new as the last `build-msi.ps1` run.
 
 ## Working agreements with the user
 
 - Plan first and build second. For UI work, take screenshots and critique them before reporting.
-- Don't commit or push unless asked. The repo has no `git init` yet.
-- Ask before installing system software. Rust, VS Build Tools and the .NET 8 SDK were installed via winget with approval.
+- Don't commit or push unless asked.
+- Ask before installing system software.
+- Never put details of a real environment in the repo: server hostnames, token IDs, fingerprints, datastore names, computer or user names, or screenshots that show them. Use made-up values such as `pbs.lan` and `winbackup@pbs!agent`. For screenshots, run a dev agent with a scratch `PBS_AGENT_DATA_DIR` and a fake config (with `--demo` the settings and log pages still come from the agent), and set `COMPUTERNAME` for the app bar.

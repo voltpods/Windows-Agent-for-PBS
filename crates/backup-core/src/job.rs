@@ -25,7 +25,7 @@ use pbs_client::manifest::CATALOG_NAME;
 use pbs_client::{BackupSession, Manifest, PbsClient, ServerParams, UploadStats};
 
 use crate::catalog::CatalogWriter;
-use crate::encode::{WalkContext, WalkStats, encode_archive};
+use crate::encode::{WalkContext, WalkOptions, WalkStats, encode_archive};
 use crate::exclude::{Excluder, normalize};
 use crate::vss::{self, VssSnapshot};
 use crate::win;
@@ -120,6 +120,7 @@ pub fn run_backup(cfg: &Config, progress: Arc<Mutex<Progress>>, cancel: Arc<Atom
         &backup_id,
         plans,
         cfg.backup.upload_concurrency,
+        WalkOptions::from_config(&cfg.backup),
         excluder,
         progress.clone(),
         cancel.clone(),
@@ -145,6 +146,8 @@ pub fn run_backup(cfg: &Config, progress: Arc<Mutex<Progress>>, cancel: Arc<Atom
         dirs: walk.dirs,
         skipped: walk.skipped,
         errors: walk.errors,
+        links: walk.links,
+        online_only: walk.online_only,
         total_bytes: upload.total_bytes,
         new_bytes: upload.new_bytes,
         uploaded_bytes: upload.uploaded_bytes,
@@ -165,6 +168,7 @@ async fn upload_all(
     backup_id: &str,
     plans: Vec<SourcePlan>,
     concurrency: usize,
+    mut options: WalkOptions,
     excluder: Arc<Excluder>,
     progress: Arc<Mutex<Progress>>,
     cancel: Arc<AtomicBool>,
@@ -211,9 +215,10 @@ async fn upload_all(
             let real = plan.real.clone();
             let logical = logical.clone();
             let catalog = std::mem::take(&mut catalog);
+            let options = options.clone();
             tokio::task::spawn_blocking(move || {
                 vss::init_com();
-                let mut ctx = WalkContext::new(&excluder, &cancel, &progress, catalog);
+                let mut ctx = WalkContext::new(&excluder, &cancel, &progress, catalog).with_options(options);
                 let mut writer = ChunkingWriter::new(ARCHIVE_CHUNK_SIZE, |chunk| {
                     tx.blocking_send(chunk).map_err(|_| std::io::Error::other("upload stopped"))
                 });
@@ -256,11 +261,9 @@ async fn upload_all(
         );
         manifest.add_file(&result.name, result.size, result.csum);
         total.add(&result.stats);
-        walk_total.files += stats.files;
-        walk_total.dirs += stats.dirs;
-        walk_total.skipped += stats.skipped;
-        walk_total.errors += stats.errors;
-        walk_total.bytes += stats.bytes;
+        walk_total.add(&stats);
+        // The online-only download budget is per run, shared by all sources.
+        options.online_only_limit = options.online_only_limit.saturating_sub(stats.online_downloaded_bytes);
         warnings.extend(warns);
     }
 

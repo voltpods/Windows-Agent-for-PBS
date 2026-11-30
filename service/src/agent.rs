@@ -152,7 +152,7 @@ impl Agent {
             let finished = Utc::now();
             let record = match result {
                 Ok(Ok(outcome)) => {
-                    let (o, msg) = if outcome.warnings.is_empty() {
+                    let (o, mut msg) = if outcome.warnings.is_empty() {
                         (Outcome::Success, format!("Backup completed{}", if outcome.used_vss { "" } else { " (without VSS)" }))
                     } else {
                         (
@@ -160,6 +160,14 @@ impl Agent {
                             format!("Completed with {} warning(s): {}", outcome.warnings.len(), outcome.warnings[0]),
                         )
                     };
+                    if outcome.stats.online_only > 0 {
+                        // Not a warning: their data lives in the cloud. But say so.
+                        msg.push_str(&format!(
+                            ". {} online-only file(s) not backed up (stored in the cloud)",
+                            outcome.stats.online_only
+                        ));
+                        info!("{} online-only file(s) not backed up", outcome.stats.online_only);
+                    }
                     info!(
                         "backup finished: {} files, {} total, {} uploaded",
                         outcome.stats.files,

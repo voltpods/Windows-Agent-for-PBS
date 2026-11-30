@@ -6,5 +6,6 @@ pub mod exclude;
 pub mod job;
 pub mod vss;
 pub mod win;
+pub mod winmeta;
 
 pub use job::{BACKUP_TYPE, JobOutcome, run_backup};
