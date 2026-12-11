@@ -15,8 +15,8 @@ Notes for coding agents (and humans) working on this repository. Read this first
 ```
 Cargo.toml                workspace (edition 2024, resolver 3); version lives here only
 crates/common/            agent-common: config, state, schedule math, IPC types + blocking client,
-                          DPAPI, paths, icon renderer (icon.rs is dependency-free; build.rs files
-                          include it via #[path])
+                          DPAPI, paths, util.rs, util_fs.rs (keep_unreadable), icon renderer
+                          (icon.rs is dependency-free; build.rs files include it via #[path])
 crates/pbs-client/        PBS protocol: blob.rs (DataBlob), chunker.rs (buzhash), index.rs (.didx),
                           manifest.rs, tls.rs (fingerprint pinning), http.rs (REST),
                           h2conn.rs (HTTP/1.1 upgrade -> h2, shared request helpers),
@@ -28,14 +28,17 @@ crates/backup-core/       vss.rs (hand-written IVssBackupComponents vtable), enc
                           ntfile.rs (NtCreateFile relative to a folder handle, for the restore)
 service/                  main.rs (CLI), svc.rs (SCM, install/uninstall), agent.rs (state, scheduler,
                           retries, job and restore threads, browse cache), ipc_server.rs (named pipe +
-                          admin check), wake.rs (wake timer, keep-awake), security.rs (ACLs), logging.rs
+                          admin check), grants.rs (approved windows), wake.rs (wake timer, keep-awake),
+                          security.rs (ACLs, data directory), logging.rs
 tray/                     main.rs (flags), app.rs (shell + pages), restore_page.rs (Restore page, a
                           child module of app), theme.rs (design tokens + widgets),
                           chrome.rs (custom caption), assets/fonts (Inter, JetBrains Mono),
                           shared.rs (poller, demo generator, status level), tray.rs (tray thread),
-                          icons.rs, timefmt.rs, winutil.rs
+                          elevate.rs (UAC approval helper), icons.rs, timefmt.rs, winutil.rs
 vendor/pxar/              pxar 1.0.1 + Windows shim (src/osext.rs). Upstream commit: UPSTREAM_COMMIT
 installer/                Product.wxs (WiX 5) + build-msi.ps1
+website/site/             backupagent.dev (static; deployed from main)
+drafts/                   local post drafts, gitignored
 .config/dotnet-tools.json pins WiX 5.0.2
 ```
 
@@ -49,7 +52,7 @@ installer/                Product.wxs (WiX 5) + build-msi.ps1
 
 ```powershell
 cargo build --workspace                 # debug
-cargo test --workspace                  # ~30 unit tests; all must pass
+cargo test --workspace                  # ~60 unit tests; all must pass
 cargo build --release --workspace
 .\installer\build-msi.ps1 [-SkipTests]  # -> dist\PBS-Agent-<ver>-x64.msi (+ .sha256)
 ```
@@ -87,7 +90,7 @@ Take screenshots and look at them. Don't guess from the code.
 ## Windows and PowerShell 5.1 gotchas (all of these bit us)
 
 - **Never round-trip source files through `Get-Content`/`Set-Content` in PowerShell 5.1.** It reads as ANSI and writes UTF-8 with a BOM, which double-encodes non-ASCII characters (`‹` became `â€¹`). Use the Edit tool, or `[IO.File]::WriteAllText(path, text, (New-Object Text.UTF8Encoding $false))`.
-- `Set-Content -Encoding utf8` and `ConvertTo-Json | Set-Content` write a BOM. `serde_json` rejects a BOM, and **`AgentState::load` then silently falls back to empty history, which the agent saves over the file** (open bug, below). Write JSON without a BOM.
+- `Set-Content -Encoding utf8` and `ConvertTo-Json | Set-Content` write a BOM. The agent now accepts a BOM, and copies a file it can't parse to `<name>.<timestamp>.bak` (`util_fs::keep_unreadable`) with a warning before saving over it, but other tools may not. Write JSON without a BOM.
 - Native stderr piped through `2>&1` in PS 5.1 turns into ErrorRecords (cargo's "Finished" looks like an error). It's cosmetic.
 - Rebuilding fails with "failed to remove file …exe" while the tray or agent is running. Run `Get-Process pbs-agent-tray, pbs-agent-service | Stop-Process -Force` first.
 - In bash heredocs and perl one-liners, backslashes in Rust strings (`'\\'`, `$(var.BinDir)\pbs…`) are easily eaten. Check the result, or use the Edit tool for anything with backslashes.
@@ -160,11 +163,8 @@ Dark, dense, flat, **1 px hairlines for structure, small corners**, mono figures
 - **Never hold the `Shared` lock while calling a window function (`winutil::show`/`hide`) from the tray thread.** A cross-thread `ShowWindow` is a synchronous SendMessage. The UI thread repaints inside it, and `App::logic` locks `Shared`, so the two threads deadlock. Tray "Settings…" froze the app this way (2026-11-29, seen with Wait Chain Traversal).
 - The hidden-to-tray window doesn't get repaints on Windows. That's why the tray icon runs on its own thread with its own message pump, and shows or hides the window with `ShowWindow`.
 
-## Known open issues and next steps
+## Notes and next steps
 
-- Fixed (2026-12-07): an unreadable `state.json` or `config.toml` used to be replaced by defaults silently. Now a BOM is accepted, and an unparsable file is copied to `<name>.<timestamp>.bak` (`util_fs::keep_unreadable`) with a logged warning before anything is saved over it.
-- Verified against a real PBS 3.4: connection, full backup, VSS, incremental (0 B re-uploaded), saving settings through UAC, and browsing and restoring files in the PBS UI (catalog). Not yet verified: a large dataset, service install via the MSI on a clean machine, and the Windows metadata (ACLs, streams, links) from a service run.
-- Retries and the wake timer were verified with a console agent (failure, retry 1 and 2 with doubling delay, timer armed and fired); waking from real sleep was not. In-app restore is verified locally (encode a tree, restore it through `restore.rs`: contents, streams, attributes, times, junctions, link protection), and the page with `--demo`, but **not yet against a real PBS** (reader protocol, `ListSnapshots`), and the one-prompt approval (`--approve`) hasn't been through a real UAC prompt yet. The grant logic and the pipe-client lookup are unit-tested.
 - PBS token gotcha: a token's effective rights are its own ACL **and** its user's. Grant the role to both, or turn off Privilege Separation. The datastore field takes the name (`store1`); the ACL path `/datastore/store1` is normalised away.
 - Connections: h2 sessions (backup, reader, browse) send an HTTP/2 PING every 20 s and drop the connection if no answer comes within 120 s (`h2conn::Keepalive`), which fails every pending request, so a half-open connection can't hang a backup, restore or browse forever. Responses are capped at 512 MiB. Cancel interrupts a backup that is waiting on the network.
 - Roadmap: client-side encryption, code signing (`build-msi.ps1 -CertThumbprint`), and volume image backups (`.img.fidx`). Restore could later gain search, multi-folder selection (selection is per folder today) and a size estimate.

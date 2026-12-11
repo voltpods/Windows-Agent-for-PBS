@@ -1,3 +1,6 @@
 /target
 *.pdb
 /.wix
+
+# Local drafts (posts, notes): never committed
+/drafts
