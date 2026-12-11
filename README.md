@@ -9,7 +9,7 @@ Back up Windows folders to a **Proxmox Backup Server** on a schedule. It has a t
 - Runs as a Windows service (LocalSystem). It backs up even when nobody is logged in.
 
 
-![PBS Agent main window](.gitimages/status-running0.1.3.png)
+![PBS Agent main window, backing up](.gitimages/status-running0.1.5.png)
 
 
 ## Download
@@ -33,7 +33,7 @@ cargo test --workspace
 ```
 
 
-![Settings - Folder](.gitimages/server0.1.3.png)
+![Server settings](.gitimages/server0.1.5.png)
 
 ## 1. Prepare the Proxmox Backup Server
 
