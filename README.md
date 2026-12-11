@@ -1,12 +1,17 @@
 # PBS Agent for Windows
 
-Back up Windows folders to a **Proxmox Backup Server** on a schedule. It has a tray icon that shows the last and next backup, and a small settings and logs UI.
+**A Windows backup client for Proxmox Backup Server.** PBS Agent backs up Windows folders to a Proxmox Backup Server (PBS) on a schedule, and restores them from the same app. It's free and open source. It's an unofficial community project, not made or supported by Proxmox Server Solutions GmbH.
 
-- Native Rust implementation of the PBS backup protocol, so no Linux client or WSL is needed.
-- Uses a VSS shadow copy, so open files (Outlook PSTs, databases) are backed up consistently.
-- Deduplicated and incremental: unchanged chunks are referenced from the previous snapshot, not uploaded again.
-- Each folder becomes a `.pxar` archive with a catalog, so individual files can be browsed and downloaded in the PBS web UI.
-- Runs as a Windows service (LocalSystem). It backs up even when nobody is logged in.
+Website: **[backupagent.dev](https://backupagent.dev)**
+
+- **Native PBS client.** A Rust implementation of the PBS backup protocol, so no Linux machine, WSL or `proxmox-backup-client` is needed.
+- **Scheduled.** Daily, weekly or every few hours. It catches up after the PC was off, retries failed backups, and can wake the PC from sleep.
+- **Open files included.** Uses a VSS shadow copy, so open files (Outlook PSTs, databases) are backed up consistently.
+- **Deduplicated and incremental.** Unchanged chunks are referenced from the previous snapshot, not uploaded again.
+- **Windows metadata kept.** Permissions, alternate data streams, attributes, creation times, symlinks and junctions.
+- **Restore from the app.** Browse any backup and restore files and folders to their original location or another folder. Each folder is also a `.pxar` archive with a catalog, so files can be browsed and downloaded in the PBS web UI.
+- **Runs as a Windows service** (LocalSystem), so it backs up even when nobody is signed in. A tray icon shows the last and next backup, history, settings and logs.
+- **Least privilege.** The API token only needs the DatastoreBackup role, and the agent never deletes backups: retention stays with your PBS prune jobs.
 
 
 ![PBS Agent main window, backing up](.gitimages/status-running0.1.5.png)
@@ -164,6 +169,45 @@ Other ways:
 | `C:\ProgramData\PBSAgent\config.toml` | configuration (the token secret is DPAPI-encrypted) |
 | `C:\ProgramData\PBSAgent\state.json` | run history, last schedule slot, pending retry |
 | `C:\ProgramData\PBSAgent\logs\agent.YYYY-MM-DD.log` | daily logs, kept for 14 days (also viewable in the UI) |
+
+## FAQ
+
+### Is there a Proxmox Backup Server client for Windows?
+
+Proxmox doesn't make one offically,  PBS Agent is a Windows client: it backs up Windows folders to PBS on a schedule and restores them, with a normal Windows installer.
+
+### Can I back up Windows to PBS without WSL or a Linux VM?
+
+Yes. PBS Agent speaks the PBS protocol itself, so it needs nothing besides Windows and your Proxmox Backup Server.
+
+### Does it back up open files?
+
+Yes. Each backup reads from a VSS shadow copy, so files that are open, such as Outlook PSTs and databases, are captured in a consistent state.
+
+### Is it incremental?
+
+Yes. Data is split into chunks, and only chunks that weren't in the previous backup are uploaded; the server also stores each chunk only once. A backup where little has changed uploads very little.
+
+### How do I restore files?
+
+From the Restore page in the app, to the original location or another folder. You can also download files from the PBS web UI (Datastore → Content → snapshot → File Restore), or restore whole archives with `proxmox-backup-client` on Linux.
+
+### Does it delete old backups?
+
+No. Retention lives on the server: set up a prune job on the datastore.
+
+### Is my data encrypted?
+
+In transit, yes: TLS, with the server's certificate fingerprint pinned. Client-side encryption of the backup data isn't available yet. The token secret is stored encrypted with DPAPI.
+
+### Can it back up a whole disk or make a bare-metal image?
+
+Not yet. Backups are file level. This is on the plan!
+
+### Is this an official Proxmox product?
+
+No. It's an independent project. Report problems in this repo's [issues](https://github.com/voltpods/Windows-Agent-for-PBS/issues), not to Proxmox support.
+
 
 ## Current limitations
 
