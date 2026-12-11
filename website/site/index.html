@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Windows Agent for Proxmox Backup Server</title>
+<meta name="description" content="Unofficial community project. Back up Windows folders to a Proxmox Backup Server on a schedule. Native Rust client, VSS snapshots, deduplicated incremental uploads, in-app restore.">
+<meta property="og:title" content="Windows Agent for Proxmox Backup Server">
+<meta property="og:description" content="Back up Windows folders to a Proxmox Backup Server on a schedule, and restore them from the app. Unofficial community project.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://voltpods.github.io/Windows-Agent-for-PBS/">
+<meta property="og:image" content="https://voltpods.github.io/Windows-Agent-for-PBS/img/status-running.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<script>(function(){var t=localStorage.getItem('theme');if(t)document.documentElement.dataset.theme=t;})();</script>
+<style>
+:root{--bg:#fbfbfa;--fg:#1f2328;--body:#3d444d;--muted:#57606a;--line:#e3e3e0;--shot:#d0d0cc;--code:#f0f0ed;--box:#f3f3f0;--accent:#d9700b;--on-accent:#fff;--link:#b85d05}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#14171a;--fg:#e3e6e9;--body:#b6bcc2;--muted:#8a929a;--line:#2a2f35;--shot:#2a2f35;--code:#0f1214;--box:#1c2024;--accent:#f28a1e;--on-accent:#14171a;--link:#f5a04a}}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark;--bg:#14171a;--fg:#e3e6e9;--body:#b6bcc2;--muted:#8a929a;--line:#2a2f35;--shot:#2a2f35;--code:#0f1214;--box:#1c2024;--accent:#f28a1e;--on-accent:#14171a;--link:#f5a04a}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--fg);font-family:"Segoe UI Variable Text","Segoe UI",system-ui,-apple-system,sans-serif;-webkit-font-smoothing:antialiased}
+a{color:var(--link)}a:hover{color:var(--accent)}
+img{display:block;max-width:100%;height:auto}
+.wrap{max-width:1280px;margin:0 auto;padding:0 40px}
+.hero{display:grid;grid-template-columns:400px minmax(0,1fr);gap:48px;align-items:center;padding:64px 0;border-bottom:1px solid var(--line)}
+.hero-text{display:flex;flex-direction:column;gap:18px}
+h1{margin:0;font-size:36px;line-height:1.15;font-weight:600;letter-spacing:-.015em;text-wrap:balance}
+.lede{margin:0;font-size:16.5px;line-height:1.6;color:var(--body)}
+.btn{align-self:flex-start;background:var(--accent);color:var(--on-accent);font-weight:600;font-size:14px;padding:10px 18px;border-radius:4px;text-decoration:none}
+.btn:hover{color:var(--on-accent);filter:brightness(1.08)}
+.actions{display:flex;align-items:center;gap:10px}
+.gh{display:flex;align-items:center;justify-content:center;width:40px;height:40px;border:1px solid var(--line);border-radius:4px;color:var(--fg)}
+.gh:hover{color:var(--accent);border-color:var(--accent)}
+.gh svg{width:20px;height:20px;fill:currentColor}
+.meta{font-size:13px;color:var(--muted)}
+.note{font-size:13px;line-height:1.55;color:var(--body);border:1px solid var(--line);background:var(--box);border-radius:4px;padding:10px 12px}
+.shot{border-radius:6px;border:1px solid var(--shot)}
+.layout{display:grid;grid-template-columns:220px minmax(0,1fr);gap:56px;padding:48px 0 80px}
+.toc{display:flex;flex-direction:column;gap:2px;font-size:14px;position:sticky;top:20px;align-self:start}
+.toc a{color:var(--muted);text-decoration:none;padding:6px 10px;border-left:2px solid var(--line)}
+.toc a:hover,.toc a.on{color:var(--fg);border-left-color:var(--accent)}
+.toc a.on{font-weight:600}
+.toc button{margin-top:18px;align-self:flex-start;font:inherit;font-size:13px;color:var(--muted);background:none;border:1px solid var(--line);border-radius:4px;padding:6px 10px;cursor:pointer}
+.toc button:hover{color:var(--fg)}
+main{max-width:820px;display:flex;flex-direction:column;gap:20px}
+h2{margin:28px 0 0;font-size:22px;font-weight:600;scroll-margin-top:20px}
+main>h2:first-child{margin-top:0}
+ul,ol{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:8px;font-size:15.5px;line-height:1.6;color:var(--body)}
+ol{gap:16px;padding-left:22px}
+b{color:var(--fg);font-weight:600}
+.gallery{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+figure{margin:0;display:flex;flex-direction:column;gap:8px}
+figure img{border-radius:4px;border:1px solid var(--shot)}
+figcaption{font-size:13.5px;line-height:1.5;color:var(--muted)}
+code{display:block;margin-top:8px;font:13px Consolas,"Cascadia Mono",monospace;background:var(--code);border:1px solid var(--line);border-radius:4px;padding:8px 12px;color:var(--fg);overflow-x:auto}
+table{border-collapse:collapse;font-size:15px;width:100%}
+td{padding:9px 0;border-bottom:1px solid var(--line)}
+td:first-child{color:var(--muted);width:160px}
+.faq{display:flex;flex-direction:column;gap:18px}
+.faq p,.log p{margin:4px 0 0;font-size:15px;line-height:1.6;color:var(--body)}
+.faq h3{margin:0;font-size:15.5px;font-weight:600}
+.log{display:flex;flex-direction:column;gap:16px}
+.log>div{font-size:15px;line-height:1.6;color:var(--body)}
+footer{padding:20px 0 28px;border-top:1px solid var(--line);font-size:13px;line-height:1.6;color:var(--muted)}
+@media (max-width:900px){
+ .wrap{padding:0 20px}
+ .hero{grid-template-columns:minmax(0,1fr);gap:32px;padding:40px 0}
+ h1{font-size:30px}
+ .layout{grid-template-columns:minmax(0,1fr);gap:24px;padding-top:24px}
+ .toc{position:static;flex-direction:row;flex-wrap:wrap;gap:6px}
+ .toc a{border:1px solid var(--line);border-radius:4px;padding:5px 9px}
+ .toc button{margin-top:0}
+ .gallery{grid-template-columns:minmax(0,1fr)}
+ td:first-child{width:110px}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<section class="hero">
+  <div class="hero-text">
+    <h1>Back up Windows folders to Proxmox Backup Server.</h1>
+    <p class="lede">Runs as a Windows service on a schedule, with a tray icon for the last and next backup. Browse your backups and restore files from the same window.</p>
+    <div class="actions">
+      <a class="btn" href="https://github.com/voltpods/Windows-Agent-for-PBS/releases/latest">Download 0.1.5 (MSI, x64)</a>
+      <a class="gh" href="https://github.com/voltpods/Windows-Agent-for-PBS" title="Source on GitHub" aria-label="Source on GitHub"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg></a>
+    </div>
+    <div class="meta">Windows 10 and 11 · 11 Dec 2026 · <a href="https://github.com/voltpods/Windows-Agent-for-PBS/releases">all releases</a></div>
+    <div class="note">Unofficial community project. Not made, supported or endorsed by Proxmox Server Solutions GmbH.</div>
+  </div>
+  <img class="shot" src="img/status-running.png" alt="The agent window showing a backup in progress" width="1025" height="626">
+</section>
+
+<div class="layout">
+  <nav class="toc" aria-label="On this page">
+    <a href="#overview">Overview</a>
+    <a href="#screenshots">Screenshots</a>
+    <a href="#install">Install</a>
+    <a href="#requirements">Requirements</a>
+    <a href="#limitations">Limitations</a>
+    <a href="#faq">FAQ</a>
+    <a href="#changelog">Changelog</a>
+    <button type="button" id="theme">Dark mode</button>
+  </nav>
+
+  <main>
+    <h2 id="overview">Overview</h2>
+    <ul>
+      <li>Native Rust implementation of the Proxmox Backup Server protocol, so no Linux client or WSL is needed.</li>
+      <li>Uses a VSS shadow copy, so open files (Outlook PSTs, databases) are backed up consistently.</li>
+      <li>Deduplicated and incremental: unchanged chunks are referenced from the previous snapshot, not uploaded again.</li>
+      <li>Each folder becomes a .pxar archive with a catalog, so individual files can be browsed and downloaded in the Proxmox Backup Server web UI.</li>
+      <li>Runs as a Windows service (LocalSystem). It backs up even when nobody is logged in.</li>
+      <li>Keeps permissions, alternate data streams, attributes, creation times, symlinks and junctions.</li>
+      <li>Restores files and folders from the app, back where they were or into another folder, with their permissions and times.</li>
+      <li>Tries a failed backup again, and can wake the PC from sleep to back up. The PC never sleeps in the middle of a backup.</li>
+    </ul>
+
+    <h2 id="screenshots">Screenshots</h2>
+    <div class="gallery">
+      <figure><img src="img/status.png" alt="Status page" loading="lazy" width="1025" height="626"><figcaption><b>Status.</b> Last and next backup, the server you are backing up to, and recent runs. The title bar shows the state even when the window is small.</figcaption></figure>
+      <figure><img src="img/status-running.png" alt="Backup in progress" loading="lazy" width="1025" height="626"><figcaption><b>Backing up.</b> Progress, speed, changed vs. unchanged data and the file being read right now. Only changed chunks are uploaded.</figcaption></figure>
+      <figure><img src="img/history.png" alt="History page" loading="lazy" width="1025" height="626"><figcaption><b>History.</b> Trigger, result, bytes uploaded and duration for each backup, so a failed night never goes unnoticed.</figcaption></figure>
+      <figure><img src="img/restore.png" alt="Restore page" loading="lazy" width="1025" height="626"><figcaption><b>Restore.</b> Pick a backup, browse its folders and tick what you need. Restore to the original location or another folder, keeping or replacing what is already there.</figcaption></figure>
+      <figure><img src="img/server.png" alt="Server settings" loading="lazy" width="1025" height="626"><figcaption><b>Server.</b> Address, token, datastore and namespace. Fetch the certificate fingerprint from the server and test the connection before saving.</figcaption></figure>
+      <figure><img src="img/folders.png" alt="Folders page" loading="lazy" width="1025" height="626"><figcaption><b>Folders.</b> Each folder becomes its own .pxar archive. Exclude with glob patterns like *\Downloads or *.iso, and toggle VSS.</figcaption></figure>
+      <figure><img src="img/schedule.png" alt="Schedule page" loading="lazy" width="1025" height="626"><figcaption><b>Schedule.</b> Choose when backups run, whether to catch up after the PC was off, how often to retry a failed backup, and whether to wake the PC from sleep.</figcaption></figure>
+      <figure><img src="img/logs.png" alt="Logs page" loading="lazy" width="1025" height="626"><figcaption><b>Logs.</b> Fourteen days of logs from C:\ProgramData\PBSAgent, readable without opening a file explorer.</figcaption></figure>
+    </div>
+
+    <h2 id="install">Install</h2>
+    <ol>
+      <li><b>Prepare Proxmox Backup Server.</b> Create a user and API token, grant DatastoreBackup on the datastore, note the fingerprint.<code>winbackup@pbs!agent</code></li>
+      <li><b>Install the MSI.</b> Run the installer as admin. The service starts immediately; the tray starts at logon.<code>msiexec /i PBS-Agent-0.1.5-x64.msi</code></li>
+      <li><b>Configure.</b> Open the tray, enter the server and token, pick folders and a schedule, then Test connection.<code>pbs-agent-service test</code></li>
+      <li><b>Prune on the server.</b> Agents never delete snapshots. Set retention with a prune job on the datastore.<code>Datastore → Prune &amp; GC</code></li>
+    </ol>
+
+    <h2 id="requirements">Requirements</h2>
+    <table>
+      <tr><td>OS</td><td>Windows 10 or 11, 64-bit</td></tr>
+      <tr><td>Install</td><td>Administrator rights (UAC)</td></tr>
+      <tr><td>Settings, restore</td><td>Signed in as an administrator; one approval per window (UAC)</td></tr>
+      <tr><td>Server</td><td>Proxmox Backup Server, port 8007</td></tr>
+      <tr><td>Access</td><td>API token with DatastoreBackup</td></tr>
+      <tr><td>Build</td><td>Rust (MSVC) + VS C++ Build Tools</td></tr>
+    </table>
+
+    <h2 id="limitations">Limitations</h2>
+    <ul>
+      <li>File level only. No bare-metal or volume image backup yet.</li>
+      <li>No client-side encryption yet.</li>
+      <li>In the restore browser, ticked items are per folder: switching folders clears the selection.</li>
+      <li>The installer is not code-signed yet.</li>
+    </ul>
+
+    <h2 id="faq">FAQ</h2>
+    <div class="faq">
+      <div><h3>Why does SmartScreen warn me?</h3><p>The installer isn’t code-signed yet. Choose More info, then Run anyway, and check the SHA-256 listed on the release.</p></div>
+      <div><h3>How do I restore files?</h3><p>Open Restore in the agent window and approve the administrator prompt (sign in to Windows as an administrator first: an administrator can’t approve a standard user’s window). Pick a backup, tick the files and folders you want, and restore them to their original location or another folder. You can also download files from the Proxmox Backup Server web UI (Datastore → Content → your PC → snapshot → archive → File Restore), or restore whole archives with proxmox-backup-client on Linux.</p></div>
+      <div><h3>What if a backup fails or the PC is asleep?</h3><p>A failed scheduled backup is tried again, by default up to 3 times, first after 15 minutes and then waiting twice as long each time. With “Wake the computer from sleep” on, the PC wakes a minute before a backup, if wake timers are allowed in its power plan.</p></div>
+      <div><h3>Does the agent delete old backups?</h3><p>No. Retention lives on the server: configure a prune job on the datastore.</p></div>
+      <div><h3>Is my data encrypted?</h3><p>The token secret is DPAPI-encrypted on disk. Client-side encryption of backup data isn’t available yet.</p></div>
+      <div><h3>Can I deploy it without the UI?</h3><p>Yes. Silent-install the MSI, edit config.toml, run pbs-agent-service set-secret (it prompts for the secret), and restart the service.</p></div>
+      <div><h3>Can it image a whole disk?</h3><p>Not yet. Backups are file level; bare-metal and volume images aren’t supported.</p></div>
+      <div><h3>Is this an official Proxmox product?</h3><p>No. It’s an independent community project and isn’t supported by Proxmox Server Solutions GmbH. Please report problems on <a href="https://github.com/voltpods/Windows-Agent-for-PBS/issues">GitHub</a>, not to Proxmox support.</p></div>
+    </div>
+
+    <h2 id="changelog">Changelog</h2>
+    <div class="log">
+      <div><b>v0.1.5</b> — 11 Dec 2026<p>Security and reliability fixes. Restores can no longer be redirected by a link someone puts in the way, and replacing a file never touches other files linked to it. The settings folder is checked and locked down when the service starts. Approving a window for settings and restore now only works for an administrator’s own window. Backups no longer hang if the connection to the server drops, and Cancel stops them straight away.</p></div>
+      <div><b>v0.1.4</b> — 7 Dec 2026<p>Restore files and folders from the app, to their original location or another folder, with permissions, alternate data streams, attributes, times, symlinks and junctions. Failed scheduled backups are tried again, the PC can be woken from sleep to back up, and it stays awake while a backup runs. Saving settings and restoring need one administrator approval per window. An unreadable settings or history file is now kept as a copy instead of being replaced.</p></div>
+      <div><b>v0.1.3</b> — 30 Nov 2026<p>Backups now keep permissions, alternate data streams, attributes, creation times, symlinks and junctions. OneDrive online-only files are reported and can optionally be backed up.</p></div>
+      <div><b>v0.1.2</b> — 29 Nov 2026<p>One window with its own dark title bar showing the backup state, pages in a sidebar, a fix for the tray freezing, and new install options.</p></div>
+      <div><b>v0.1.0</b> — 27 Nov 2026<p>Back up Windows folders to Proxmox Backup Server on a schedule, with a tray app showing last and next backup and live progress.</p></div>
+    </div>
+  </main>
+</div>
+
+<footer>AGPL-3.0-or-later · <a href="https://github.com/voltpods/Windows-Agent-for-PBS">Source on GitHub</a><br>Independent project, not affiliated with or endorsed by Proxmox Server Solutions GmbH. Proxmox® is a registered trademark of Proxmox Server Solutions GmbH.</footer>
+</div>
+<script>
+(function(){
+  var r=document.documentElement,b=document.getElementById('theme');
+  function dark(){return r.dataset.theme?r.dataset.theme==='dark':matchMedia('(prefers-color-scheme: dark)').matches}
+  function label(){b.textContent=dark()?'Light mode':'Dark mode'}
+  b.onclick=function(){var t=dark()?'light':'dark';r.dataset.theme=t;localStorage.setItem('theme',t);label()};
+  label();
+  var links=[].slice.call(document.querySelectorAll('.toc a')),heads=links.map(function(a){return document.querySelector(a.getAttribute('href'))});
+  function spy(){var i=0;heads.forEach(function(h,j){if(h.getBoundingClientRect().top<120)i=j});
+    if(innerHeight+scrollY>=document.documentElement.scrollHeight-2)i=heads.length-1;
+    links.forEach(function(a,j){a.classList.toggle('on',j===i)})}
+  addEventListener('scroll',spy,{passive:true});spy();
+})();
+</script>
+</body>
+</html>

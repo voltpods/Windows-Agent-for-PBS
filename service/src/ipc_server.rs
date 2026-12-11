@@ -3,7 +3,7 @@
 use std::os::windows::io::AsRawHandle;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -17,7 +17,8 @@ use agent_common::ipc::{MAX_MESSAGE, Request, Response, pipe_name};
 use agent_common::state::Trigger;
 
 use crate::agent::Agent;
-use crate::security::{PIPE_SDDL, SecurityDescriptor, pipe_client_is_admin};
+use crate::grants::{GRANTS, Identity, Process, check_approvable, tray_program};
+use crate::security::{PIPE_SDDL, SecurityDescriptor, pipe_client_is_admin, pipe_client_user};
 
 /// A client that hasn't sent its request line by then is dropped, so stuck
 /// clients can't use up the pipe instances.
@@ -148,10 +149,33 @@ async fn handle(pipe: NamedPipeServer, agent: Arc<Agent>) -> Result<()> {
     }
     let response = match serde_json::from_str::<Request>(line.trim()) {
         Ok(req) => {
+            let pipe = HANDLE(raw as *mut _);
+            let admin_req = matches!(
+                req,
+                Request::SetConfig { .. }
+                    | Request::GetConfig
+                    | Request::TestConnection { .. }
+                    | Request::ListSnapshots
+                    | Request::BrowseSnapshot { .. }
+                    | Request::StartRestore(_)
+                    | Request::Approve { .. }
+            );
             // Impersonation must happen on this thread with no await in between.
-            let is_admin = matches!(req, Request::SetConfig { .. } | Request::GetConfig | Request::TestConnection { .. })
-                && pipe_client_is_admin(HANDLE(raw as *mut _));
-            dispatch(req, &agent, is_admin).await
+            let elevated = admin_req && pipe_client_is_admin(pipe);
+            // A tray window an elevated administrator approved counts as one
+            // (see grants.rs), except for approving other processes.
+            let approved = admin_req
+                && !elevated
+                && !matches!(req, Request::Approve { .. })
+                && Process::pipe_client(pipe).is_some_and(|p| GRANTS.lock().unwrap().check(p, Instant::now()));
+            if matches!(req, Request::EndApproval)
+                && let Some(p) = Process::pipe_client(pipe)
+            {
+                GRANTS.lock().unwrap().end(p);
+            }
+            // Who is approving (the elevated helper's user), for `Approve`.
+            let approver = if matches!(req, Request::Approve { .. }) && elevated { pipe_client_user(pipe) } else { None };
+            dispatch(req, &agent, elevated || approved, elevated, approver).await
         }
         Err(err) => Response::Error { message: format!("invalid request: {err}") },
     };
@@ -175,7 +199,9 @@ async fn handle(pipe: NamedPipeServer, agent: Arc<Agent>) -> Result<()> {
     Ok(())
 }
 
-async fn dispatch(req: Request, agent: &Arc<Agent>, is_admin: bool) -> Response {
+/// `is_admin`: an elevated admin or an approved window; `elevated`: the former
+/// only; `approver`: the elevated client's user SID, for `Approve`.
+async fn dispatch(req: Request, agent: &Arc<Agent>, is_admin: bool, elevated: bool, approver: Option<Vec<u8>>) -> Response {
     match req {
         Request::GetStatus => Response::Status(Box::new(agent.status())),
         Request::RunNow => match agent.start_job(Trigger::Manual) {
@@ -186,7 +212,7 @@ async fn dispatch(req: Request, agent: &Arc<Agent>, is_admin: bool) -> Response 
             if agent.cancel() {
                 Response::Ok
             } else {
-                Response::Error { message: "no backup is running".into() }
+                Response::Error { message: "no backup or restore is running".into() }
             }
         }
         Request::GetConfig => Response::Config { config: agent.config().redacted(), can_edit: is_admin },
@@ -205,6 +231,50 @@ async fn dispatch(req: Request, agent: &Arc<Agent>, is_admin: bool) -> Response 
         Request::TestConnection { server, new_secret } => test_connection(agent, server, new_secret, is_admin).await,
         Request::FetchFingerprint { host, port } => match pbs_client::fetch_fingerprint(&host, port).await {
             Ok((fingerprint, subject)) => Response::Fingerprint { fingerprint, subject },
+            Err(err) => Response::Error { message: format!("{err:#}") },
+        },
+        // Restore lists every user's files and writes anywhere as SYSTEM:
+        // elevated administrators, or a window one of them approved.
+        Request::ListSnapshots | Request::BrowseSnapshot { .. } | Request::StartRestore(_) if !is_admin => {
+            Response::AccessDenied { message: "Restoring files requires administrator rights.".into() }
+        }
+        Request::Approve { pid } => {
+            if !elevated {
+                return Response::AccessDenied { message: "Approving requires administrator rights.".into() };
+            }
+            let (Some(approver), Some(tray)) = (approver, tray_program()) else {
+                return Response::Error { message: "Unable to identify the approving administrator.".into() };
+            };
+            let Some(target) = Identity::of(pid) else {
+                return Response::Error { message: format!("process {pid} is not running") };
+            };
+            match check_approvable(&target, &approver, &tray) {
+                Ok(()) => {
+                    GRANTS.lock().unwrap().allow(target.process, Instant::now());
+                    info!("process {pid} approved for settings and restore until its window closes");
+                    Response::Ok
+                }
+                Err(message) => {
+                    warn!("approval of process {pid} refused: {message}");
+                    Response::AccessDenied { message }
+                }
+            }
+        }
+        Request::EndApproval => Response::Ok,
+        Request::ListSnapshots => match agent.list_snapshots().await {
+            Ok((snapshots, originals)) => Response::Snapshots { snapshots, originals },
+            Err(err) => Response::Error { message: format!("{err:#}") },
+        },
+        Request::BrowseSnapshot { time, archive, path } => {
+            let agent = agent.clone();
+            match tokio::task::spawn_blocking(move || agent.browse(time, &archive, &path)).await {
+                Ok(Ok(entries)) => Response::Listing { entries },
+                Ok(Err(err)) => Response::Error { message: format!("{err:#}") },
+                Err(err) => Response::Error { message: format!("browsing failed: {err}") },
+            }
+        }
+        Request::StartRestore(req) => match agent.start_restore(req) {
+            Ok(()) => Response::Ok,
             Err(err) => Response::Error { message: format!("{err:#}") },
         },
     }

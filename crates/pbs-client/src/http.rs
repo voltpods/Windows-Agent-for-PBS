@@ -181,6 +181,19 @@ pub struct SnapshotInfo {
     pub backup_time: i64,
     pub size: Option<u64>,
     pub protected: bool,
+    /// Files of the snapshot (objects with `filename`, or plain names).
+    files: Vec<serde_json::Value>,
+}
+
+impl SnapshotInfo {
+    /// Names of the files in the snapshot, e.g. `users.pxar.didx`.
+    pub fn file_names(&self) -> Vec<String> {
+        self.files
+            .iter()
+            .filter_map(|f| f.get("filename").and_then(|n| n.as_str()).or_else(|| f.as_str()))
+            .map(String::from)
+            .collect()
+    }
 }
 
 pub(crate) fn encode_query(query: &[(&str, String)]) -> String {

@@ -7,15 +7,17 @@
 //! pbs-agent-service backup             run one backup now, in this process
 //! pbs-agent-service test               test the configured server connection
 //! pbs-agent-service fingerprint HOST [PORT]   show a server's certificate fingerprint
-//! pbs-agent-service set-secret SECRET  store the API token secret (DPAPI)
+//! pbs-agent-service set-secret [SECRET]  store the API token secret (DPAPI; read from stdin if omitted)
 //! pbs-agent-service config             print the config file path and contents (secret redacted)
 //! ```
 
 mod agent;
+mod grants;
 mod ipc_server;
 mod logging;
 mod security;
 mod svc;
+mod wake;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -67,7 +69,7 @@ fn print_help() {
          backup               Run one backup now in this process (administrator for VSS)\n  \
          test                 Test the connection to the configured server\n  \
          fingerprint HOST [PORT]  Show the server certificate fingerprint\n  \
-         set-secret SECRET    Store the API token secret (encrypted with DPAPI)\n  \
+         set-secret [SECRET]  Store the API token secret (DPAPI); read from input if omitted\n  \
          config               Show the configuration file\n\n\
          Configuration: {}",
         agent_common::APP_NAME,
@@ -77,7 +79,11 @@ fn print_help() {
 }
 
 fn console_run() -> Result<()> {
+    let data_dir = svc::prepare_data_dir();
     let _guard = logging::init(true);
+    if !data_dir.log() {
+        bail!("not starting: the data directory can't be trusted");
+    }
     let (tx, rx) = tokio::sync::watch::channel(false);
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     std::thread::spawn(move || {
@@ -188,7 +194,23 @@ fn console_fingerprint(args: &[String]) -> Result<()> {
 }
 
 fn set_secret(args: &[String]) -> Result<()> {
-    let secret = args.first().context("usage: set-secret SECRET")?;
+    // Read from standard input by default, so the secret doesn't end up in
+    // the shell history or in other users' view of the command line.
+    let secret = match args.first().map(String::as_str) {
+        None | Some("-") => {
+            use std::io::IsTerminal;
+            if std::io::stdin().is_terminal() {
+                eprint!("Token secret (then Enter): ");
+            }
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line).context("unable to read the secret")?;
+            line
+        }
+        Some(s) => s.to_string(),
+    };
+    if secret.trim().is_empty() {
+        bail!("no secret given");
+    }
     let path = paths::config_path();
     let mut cfg = load_config()?;
     cfg.server.set_secret(secret.trim())?;

@@ -159,7 +159,7 @@ impl BackupConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 #[serde(default)]
 pub struct Source {
-    /// Absolute Windows path of a folder, e.g. `C:\Users\Matt`.
+    /// Absolute Windows path of a folder, e.g. `C:\Users\Alex`.
     pub path: String,
     /// Archive name (without `.pxar.didx`). Empty = derived from the path.
     pub archive: String,
@@ -271,11 +271,11 @@ mod tests {
     fn roundtrip_toml() {
         let mut c = Config::default();
         c.server.host = "pbs.lan".into();
-        c.backup.sources.push(Source { path: r"C:\Users\Matt".into(), archive: String::new() });
+        c.backup.sources.push(Source { path: r"C:\Users\Alex".into(), archive: String::new() });
         let text = toml::to_string_pretty(&c).unwrap();
         let back: Config = toml::from_str(&text).unwrap();
         assert_eq!(c, back);
-        assert_eq!(back.backup.sources[0].effective_archive(), "c-users-matt");
+        assert_eq!(back.backup.sources[0].effective_archive(), "c-users-alex");
     }
 
     #[test]

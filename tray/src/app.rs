@@ -25,6 +25,9 @@ use crate::theme::{self, Col, FAINT, Kind, Kpi, MUTED, TEXT, faint, figure, glyp
 use crate::timefmt::{absolute, human_duration, relative, thousands};
 use crate::winutil;
 
+#[path = "restore_page.rs"]
+mod restore_page;
+
 const APPBAR_H: f32 = 36.0;
 const STATUSBAR_H: f32 = 26.0;
 const RAIL_W: f32 = 52.0;
@@ -85,6 +88,7 @@ fn trigger_text(t: Trigger) -> &'static str {
         Trigger::Manual => "Manual",
         Trigger::Scheduled => "Scheduled",
         Trigger::CatchUp => "Catch-up",
+        Trigger::Retry => "Retry",
     }
 }
 
@@ -105,6 +109,7 @@ fn elide_start(s: &str, max: usize) -> String {
 pub enum Page {
     Status,
     History,
+    Restore,
     Server,
     Folders,
     Schedule,
@@ -114,12 +119,13 @@ pub enum Page {
 impl Page {
     /// Rail groups, separated by a short divider.
     const GROUPS: [&'static [Page]; 3] =
-        [&[Page::Status, Page::History], &[Page::Server, Page::Folders, Page::Schedule], &[Page::Logs]];
+        [&[Page::Status, Page::History, Page::Restore], &[Page::Server, Page::Folders, Page::Schedule], &[Page::Logs]];
 
     fn title(self) -> &'static str {
         match self {
             Page::Status => "Status",
             Page::History => "History",
+            Page::Restore => "Restore",
             Page::Server => "Server",
             Page::Folders => "Folders",
             Page::Schedule => "Schedule",
@@ -131,6 +137,7 @@ impl Page {
         match self {
             Page::Status => glyph::STATUS,
             Page::History => glyph::HISTORY,
+            Page::Restore => glyph::RESTORE_FILES,
             Page::Server => glyph::SERVER,
             Page::Folders => glyph::FOLDER,
             Page::Schedule => glyph::SCHEDULE,
@@ -147,6 +154,7 @@ impl Page {
         Some(match s {
             "status" | "main" => Page::Status,
             "history" => Page::History,
+            "restore" => Page::Restore,
             "server" => Page::Server,
             "folders" => Page::Folders,
             "schedule" => Page::Schedule,
@@ -234,8 +242,10 @@ pub struct App {
     page: Page,
     settings: Option<SettingsState>,
     settings_error: Option<String>,
-    /// Elevated instance started only to edit settings: closing it exits.
-    settings_only: bool,
+    /// The legacy settings-only window:
+    /// closing it exits instead of hiding to the tray.
+    standalone: bool,
+    restore: Option<restore_page::RestoreUi>,
     action_msg: Option<String>,
     /// Recent (seconds, bytes processed) samples of the running backup, for speed and ETA.
     samples: std::collections::VecDeque<(f64, u64)>,
@@ -280,7 +290,7 @@ impl App {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         shared: SharedRef,
-        settings_only: bool,
+        standalone: bool,
         page: Option<&str>,
         start_hidden: bool,
     ) -> Self {
@@ -307,7 +317,8 @@ impl App {
             page: Page::Status,
             settings: None,
             settings_error: None,
-            settings_only,
+            standalone,
+            restore: None,
             action_msg: None,
             samples: Default::default(),
             start_hidden,
@@ -317,7 +328,7 @@ impl App {
             logs: Vec::new(),
             logs_loaded: false,
         };
-        let start = page.and_then(Page::from_arg).unwrap_or(if settings_only { Page::Server } else { Page::Status });
+        let start = page.and_then(Page::from_arg).unwrap_or(if standalone { Page::Server } else { Page::Status });
         app.go(start);
         app
     }
@@ -390,11 +401,15 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
         // Closing the window hides it to the tray (except for the elevated settings instance).
-        if ctx.input(|i| i.viewport().close_requested()) && !self.settings_only {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.standalone {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             let hwnd = self.shared.lock().unwrap().hwnd;
             winutil::hide(hwnd);
             self.page = Page::Status;
+            self.restore = None;
+            // Give up the administrator approval with the window (the service
+            // also drops it when this process exits or after a while unused).
+            crate::elevate::end_approval();
             self.settings = None;
             self.settings_error = None;
         }
@@ -435,11 +450,12 @@ impl eframe::App for App {
             .show(ui, |ui| match self.page {
                 Page::Status => self.status_page(ui, &snap),
                 Page::History => history_page(ui, &snap),
+                Page::Restore => self.restore_page(ui, &snap),
                 Page::Logs => self.logs_page(ui),
                 Page::Server | Page::Folders | Page::Schedule => self.config_page(ui, &ctx),
             });
 
-        if snap.running() {
+        if snap.running() || snap.status.as_ref().is_some_and(|s| s.restore.is_some()) {
             // Keeps the pulse and the elapsed time moving between status updates.
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
@@ -607,9 +623,13 @@ impl App {
                     ui.add_space(14.0);
                     ui.label(small(&st.server));
                 }
-                if let Some(n) = st.next_run {
+                if st.restore.is_some() {
                     ui.add_space(14.0);
-                    ui.label(small(&format!("Next backup {}", absolute(n.with_timezone(&Local)))));
+                    ui.label(RichText::new("Restoring files").size(12.0).color(theme::ORANGE));
+                } else if let Some((n, retry)) = crate::shared::next_attempt(st) {
+                    let what = if retry { "Trying again" } else { "Next backup" };
+                    ui.add_space(14.0);
+                    ui.label(small(&format!("{what} {}", absolute(n.with_timezone(&Local)))));
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -830,7 +850,15 @@ fn idle_figures(ui: &mut egui::Ui, st: &Status) {
             (relative(r.finished.with_timezone(&Local)), format!("{}, took {took}", outcome_text(r.outcome)), color)
         }
     };
-    let next = st.next_run.map(|n| absolute(n.with_timezone(&Local))).unwrap_or_else(|| "Not scheduled".into());
+    // A pending retry comes before the next regular run.
+    let retry = st.retry.filter(|r| st.next_run.is_none_or(|n| r.at < n));
+    let (next, next_sub) = match retry {
+        Some(r) => (absolute(r.at.with_timezone(&Local)), format!("Retry {} of {}", r.attempt, st.retry_attempts.max(r.attempt))),
+        None => (
+            st.next_run.map(|n| absolute(n.with_timezone(&Local))).unwrap_or_else(|| "Not scheduled".into()),
+            st.schedule.clone(),
+        ),
+    };
     let (uploaded, uploaded_sub, files, files_sub) = match &st.last_success {
         Some(r) => (
             format_bytes(r.stats.uploaded_bytes),
@@ -848,7 +876,7 @@ fn idle_figures(ui: &mut egui::Ui, st: &Status) {
         ui,
         &[
             Kpi { label: "Last backup".into(), value: last_value, sub: last_sub, color: last_color },
-            Kpi { label: "Next backup".into(), value: next, sub: st.schedule.clone(), color: TEXT },
+            Kpi { label: "Next backup".into(), value: next, sub: next_sub, color: TEXT },
             Kpi { label: "Last upload".into(), value: uploaded, sub: uploaded_sub, color: TEXT },
             Kpi { label: "Files".into(), value: files, sub: files_sub, color: TEXT },
         ],
@@ -857,7 +885,16 @@ fn idle_figures(ui: &mut egui::Ui, st: &Status) {
         ui.add_space(10.0);
         let color = outcome_color(r.outcome);
         let title = if r.outcome == Outcome::Failed { "The last backup failed" } else { "The last backup needs attention" };
-        theme::banner(ui, color, title, &r.message, |_| {});
+        let message = match st.retry {
+            Some(retry) if retry.at > chrono::Utc::now() => {
+                format!("{}
+Trying again {}.", r.message, relative(retry.at.with_timezone(&Local)))
+            }
+            Some(_) => format!("{}
+Trying again shortly.", r.message),
+            None => r.message.clone(),
+        };
+        theme::banner(ui, color, title, &message, |_| {});
     }
 }
 
@@ -966,7 +1003,7 @@ fn log_line(line: &str) -> egui::text::LayoutJob {
     use egui::text::{LayoutJob, TextFormat};
     let fmt = |c: Color32| TextFormat { font_id: theme::mono(12.0), color: c, ..Default::default() };
     let mut job = LayoutJob::default();
-    let parsed = (line.len() > 20 && line.as_bytes()[0].is_ascii_digit())
+    let parsed = (line.len() > 20 && line.as_bytes()[0].is_ascii_digit() && line.is_char_boundary(19))
         .then(|| line.split_at(19))
         .and_then(|(ts, rest)| rest.trim_start().split_once(' ').map(|(lvl, msg)| (ts, lvl, msg)));
     match parsed {
@@ -1042,9 +1079,10 @@ impl App {
 }
 
 fn footer(ui: &mut egui::Ui, ctx: &egui::Context, s: &mut SettingsState, hwnd: isize) {
-    // Collect the result of an elevated save.
+    // Collect the result of a save.
     if let Some(res) = s.saving.as_ref().and_then(|p| p.take()) {
         s.saving = None;
+        s.can_edit |= crate::elevate::approved();
         s.save_msg = Some(match res {
             Ok(()) => {
                 mark_saved(s);
@@ -1061,11 +1099,12 @@ fn footer(ui: &mut egui::Ui, ctx: &egui::Context, s: &mut SettingsState, hwnd: i
         let dirty = s.dirty();
         if s.saving.is_some() {
             ui.spinner();
-            ui.label(muted("Waiting for administrator approval"));
+            let approved = s.can_edit || crate::elevate::approved();
+            ui.label(muted(if approved { "Saving" } else { "Waiting for administrator approval" }));
         } else if let Some((ok, msg)) = &s.save_msg {
             ui.add(egui::Label::new(RichText::new(msg).color(if *ok { theme::GREEN } else { theme::RED })).truncate())
                 .on_hover_text(msg);
-        } else if dirty && !s.can_edit {
+        } else if dirty && !s.can_edit && !crate::elevate::approved() {
             ui.label(faint("Unsaved changes. Saving asks for administrator approval."));
         } else if dirty {
             ui.label(faint("Unsaved changes"));
@@ -1102,20 +1141,8 @@ fn save(ctx: &egui::Context, s: &mut SettingsState, hwnd: isize) {
         new_secret: (!s.new_secret.trim().is_empty()).then(|| s.new_secret.trim().to_string()),
     };
     s.save_msg = None;
-    if !s.can_edit {
-        // Not elevated: an elevated helper (UAC prompt) applies the change.
-        s.saving = Some(Pending::spawn(ctx, move || crate::elevate::apply_elevated(&req, hwnd)));
-        return;
-    }
-    s.save_msg = Some(match ipc::call(&req) {
-        Ok(Response::Ok) => {
-            mark_saved(s);
-            (true, "Saved".into())
-        }
-        Ok(Response::Error { message }) | Ok(Response::AccessDenied { message }) => (false, message),
-        Ok(_) => (false, "Unexpected response from the service.".into()),
-        Err(e) => (false, e.to_string()),
-    });
+    // Asks for administrator approval (UAC) first if the window has none yet.
+    s.saving = Some(Pending::spawn(ctx, move || crate::elevate::save_config(&req, hwnd)));
 }
 
 fn server_form(ui: &mut egui::Ui, ctx: &egui::Context, s: &mut SettingsState) {
@@ -1447,6 +1474,24 @@ fn schedule_form(ui: &mut egui::Ui, s: &mut SettingsState) {
             }
         }
         ui.add_space(14.0);
+        theme::section(ui, "When a backup can't run");
         theme::toggle(ui, &mut sc.run_missed, "If the computer was off, back up soon after it starts");
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            theme::toggle(ui, &mut sc.retry_failed, "If a backup fails, try again")
+                .on_hover_text("For scheduled backups. Each retry waits twice as long as the one before.");
+            ui.add_enabled_ui(sc.retry_failed, |ui| {
+                ui.add_space(8.0);
+                ui.label(muted("up to"));
+                ui.add_sized(vec2(44.0, 24.0), egui::DragValue::new(&mut sc.retry_attempts).range(1..=10));
+                ui.label(muted("times, first after"));
+                ui.add_sized(vec2(52.0, 24.0), egui::DragValue::new(&mut sc.retry_delay_minutes).range(1..=720));
+                ui.label(muted("minutes"));
+            });
+        });
+        ui.add_space(6.0);
+        theme::toggle(ui, &mut sc.wake_to_run, "Wake the computer from sleep to back up").on_hover_text(
+            "Wakes the computer a minute before a scheduled backup or retry.              Windows only does this if \"Allow wake timers\" is on in the power plan.",
+        );
     });
 }

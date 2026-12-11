@@ -20,6 +20,16 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Copy an unreadable file to `<name>.<timestamp>.bak` next to it, so it
+/// survives the defaults being saved in its place. Returns the copy's path.
+pub fn keep_unreadable(path: &Path) -> Result<std::path::PathBuf> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let bak = path.with_file_name(format!("{name}.{stamp}.bak"));
+    std::fs::copy(path, &bak).with_context(|| format!("unable to copy {path:?} to {bak:?}"))?;
+    Ok(bak)
+}
+
 /// Parse a SHA-256 fingerprint in `aa:bb:cc...` (or plain hex) notation.
 pub fn parse_fingerprint(text: &str) -> Result<[u8; 32]> {
     let cleaned: String = text.chars().filter(|c| !matches!(c, ':' | ' ' | '-')).collect();
@@ -40,6 +50,17 @@ pub fn format_fingerprint(fp: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keep_unreadable_copies() {
+        let path = std::env::temp_dir().join(format!("pbs-agent-keep-{}.json", std::process::id()));
+        std::fs::write(&path, "broken").unwrap();
+        let bak = keep_unreadable(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&bak).unwrap(), "broken");
+        assert!(bak.to_string_lossy().ends_with(".bak"));
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&bak);
+    }
 
     #[test]
     fn fingerprint_roundtrip() {

@@ -13,17 +13,14 @@ use std::collections::{HashSet, VecDeque};
 
 use anyhow::{Context, Result, anyhow, bail};
 use bytes::Bytes;
-use http_body_util::Full;
-use hyper::Request;
-use hyper::client::conn::http1;
-use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
 use crate::blob;
-use crate::http::{PbsClient, encode_query, parse_api_response};
+use crate::h2conn;
+use crate::http::{PbsClient, parse_api_response};
 use crate::index::{dynamic_index_csum, parse_dynamic_index};
 use crate::manifest::{MANIFEST_BLOB_NAME, Manifest};
 
@@ -97,47 +94,7 @@ impl BackupSession {
             q.push(("ns", p.namespace.clone()));
         }
 
-        let tls = client.connect_tls().await?;
-        let (mut sender, conn) = http1::handshake(TokioIo::new(tls)).await.context("HTTP handshake failed")?;
-        let upgrade_conn = tokio::spawn(async move {
-            let _ = conn.with_upgrades().await;
-        });
-
-        let req = Request::builder()
-            .method("GET")
-            .uri(format!("/api2/json/backup?{}", encode_query(&q)))
-            .header("Host", client.host_header())
-            .header("User-Agent", concat!("pbs-agent-windows/", env!("CARGO_PKG_VERSION")))
-            .header("Authorization", client.auth_header())
-            .header("Connection", "upgrade")
-            .header("Upgrade", PROTOCOL_ID)
-            .body(Full::new(Bytes::new()))?;
-
-        let resp = tokio::time::timeout(crate::http::REQUEST_TIMEOUT, sender.send_request(req))
-            .await
-            .map_err(|_| anyhow!("backup protocol upgrade timed out"))??;
-        if resp.status() != http::StatusCode::SWITCHING_PROTOCOLS {
-            let status = resp.status();
-            let body = http_body_util::BodyExt::collect(resp.into_body()).await?.to_bytes();
-            parse_api_response(status, &body)?;
-            bail!("server did not switch to the backup protocol (status {status})");
-        }
-        let upgraded = hyper::upgrade::on(resp).await.context("protocol upgrade failed")?;
-        drop(upgrade_conn);
-
-        let max_window = (1u32 << 31) - 2;
-        let (h2, connection) = h2::client::Builder::new()
-            .initial_connection_window_size(max_window)
-            .initial_window_size(max_window)
-            .max_frame_size(4 * 1024 * 1024)
-            .handshake::<_, Bytes>(TokioIo::new(upgraded))
-            .await
-            .context("HTTP/2 handshake failed")?;
-        let conn_task = tokio::spawn(async move {
-            if let Err(err) = connection.await {
-                debug!("backup connection closed: {err}");
-            }
-        });
+        let (h2, conn_task) = h2conn::upgrade(client, "backup", &q, PROTOCOL_ID).await?;
         let h2 = h2.ready().await?;
 
         info!("started backup {backup_type}/{backup_id}/{backup_time} on {}", p.display());
@@ -152,57 +109,8 @@ impl BackupSession {
         })
     }
 
-    fn request(method: &str, path: &str, query: &[(&str, String)], content_type: Option<&str>) -> Result<Request<()>> {
-        let mut uri = format!("https://localhost:8007/{}", path.trim_start_matches('/'));
-        if !query.is_empty() {
-            let q = encode_query(query);
-            if q.len() > 4096 {
-                bail!("h2 query too large");
-            }
-            uri.push('?');
-            uri.push_str(&q);
-        }
-        Ok(Request::builder()
-            .method(method)
-            .uri(uri)
-            .header("Content-Type", content_type.unwrap_or("application/x-www-form-urlencoded"))
-            .body(())?)
-    }
-
-    async fn send(
-        h2: &h2::client::SendRequest<Bytes>,
-        req: Request<()>,
-        body: Option<Bytes>,
-    ) -> Result<h2::client::ResponseFuture> {
-        let mut h2 = h2.clone().ready().await.context("backup connection lost")?;
-        match body {
-            Some(data) => {
-                let (resp, mut stream) = h2.send_request(req, false)?;
-                stream.send_data(data, true)?;
-                Ok(resp)
-            }
-            None => {
-                let (resp, _) = h2.send_request(req, true)?;
-                Ok(resp)
-            }
-        }
-    }
-
-    async fn read_body(resp: h2::client::ResponseFuture) -> Result<(http::StatusCode, Vec<u8>)> {
-        let resp = resp.await.context("backup connection lost")?;
-        let status = resp.status();
-        let mut body = resp.into_body();
-        let mut data = Vec::new();
-        while let Some(chunk) = body.data().await {
-            let chunk = chunk?;
-            let _ = body.flow_control().release_capacity(chunk.len());
-            data.extend_from_slice(&chunk);
-        }
-        Ok((status, data))
-    }
-
     async fn json_response(resp: h2::client::ResponseFuture) -> Result<Value> {
-        let (status, data) = Self::read_body(resp).await?;
+        let (status, data) = h2conn::read_body(resp).await?;
         parse_api_response(status, &data)
     }
 
@@ -211,15 +119,15 @@ impl BackupSession {
             Some(v) => (Some("application/json"), Some(Bytes::from(serde_json::to_vec(&v)?))),
             None => (None, None),
         };
-        let req = Self::request(method, path, query, ct)?;
-        let resp = Self::send(&self.h2, req, body).await?;
+        let req = h2conn::request(method, path, query, ct)?;
+        let resp = h2conn::send(&self.h2, req, body).await?;
         Self::json_response(resp).await
     }
 
     async fn download(&self, path: &str, query: &[(&str, String)]) -> Result<Vec<u8>> {
-        let req = Self::request("GET", path, query, None)?;
-        let resp = Self::send(&self.h2, req, None).await?;
-        let (status, data) = Self::read_body(resp).await?;
+        let req = h2conn::request("GET", path, query, None)?;
+        let resp = h2conn::send(&self.h2, req, None).await?;
+        let (status, data) = h2conn::read_body(resp).await?;
         if !status.is_success() {
             parse_api_response(status, &data)?;
             bail!("download of {path} failed with {status}");
@@ -271,8 +179,8 @@ impl BackupSession {
         let size = raw.len() as u64;
         let csum = blob::sha256(&raw);
         let q = [("file-name", name.to_string()), ("encoded-size", size.to_string())];
-        let req = Self::request("POST", "blob", &q, Some("application/octet-stream"))?;
-        let resp = Self::send(&self.h2, req, Some(Bytes::from(raw))).await?;
+        let req = h2conn::request("POST", "blob", &q, Some("application/octet-stream"))?;
+        let resp = h2conn::send(&self.h2, req, Some(Bytes::from(raw))).await?;
         Self::json_response(resp).await.with_context(|| format!("upload of {name} failed"))?;
         Ok((size, csum))
     }
@@ -378,8 +286,8 @@ impl ArchiveUpload<'_> {
                     ("size", len.to_string()),
                     ("encoded-size", encoded.to_string()),
                 ];
-                let req = BackupSession::request("POST", "dynamic_chunk", &q, Some("application/octet-stream"))?;
-                let resp = BackupSession::send(&h2, req, Some(Bytes::from(raw))).await?;
+                let req = h2conn::request("POST", "dynamic_chunk", &q, Some("application/octet-stream"))?;
+                let resp = h2conn::send(&h2, req, Some(Bytes::from(raw))).await?;
                 BackupSession::json_response(resp).await.context("chunk upload failed")?;
                 Ok(encoded)
             });

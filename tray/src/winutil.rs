@@ -9,10 +9,13 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 pub const WINDOW_TITLE: &str = "PBS Agent";
 
-/// Returns false if another instance already holds the mutex.
+/// Returns false if another instance already holds the mutex. A dev window
+/// (`PBS_AGENT_DATA_DIR` set) has its own, like its own pipe, so it runs
+/// next to an installed tray.
 pub fn acquire_single_instance() -> bool {
     unsafe {
-        let name = HSTRING::from("Local\\PBSAgentTray");
+        let name = if agent_common::ipc::dev_mode() { "Local\\PBSAgentTrayDev" } else { "Local\\PBSAgentTray" };
+        let name = HSTRING::from(name);
         match CreateMutexW(None, true, PCWSTR(name.as_ptr())) {
             Ok(handle) => {
                 // The handle is intentionally never closed: held for the life of the process.
@@ -55,6 +58,9 @@ pub fn hide(hwnd: isize) {
     }
 }
 
+/// The user said no to the UAC prompt.
+pub const DECLINED: &str = "Administrator approval was declined.";
+
 /// Run this executable elevated (UAC prompt, no window) and wait for it.
 /// Returns the exit code, or a user-facing error (including "cancelled").
 pub fn run_elevated_wait(args: &str, parent_hwnd: isize) -> Result<u32, String> {
@@ -82,20 +88,20 @@ pub fn run_elevated_wait(args: &str, parent_hwnd: isize) -> Result<u32, String> 
         if let Err(err) = ShellExecuteExW(&mut info) {
             // ERROR_CANCELLED: the user declined the UAC prompt.
             return Err(if err.code() == windows::core::HRESULT::from_win32(1223) {
-                "Not saved: administrator approval was declined.".into()
+                DECLINED.into()
             } else {
                 format!("Could not get administrator approval: {}", err.message())
             });
         }
         if info.hProcess.is_invalid() {
-            return Err("The settings helper did not start.".into());
+            return Err("The administrator helper did not start.".into());
         }
         let waited = WaitForSingleObject(info.hProcess, INFINITE);
         let mut code = 1u32;
         let _ = GetExitCodeProcess(info.hProcess, &mut code);
         let _ = CloseHandle(info.hProcess);
         if waited != WAIT_OBJECT_0 {
-            return Err("Waiting for the settings helper failed.".into());
+            return Err("Waiting for the administrator helper failed.".into());
         }
         Ok(code)
     }

@@ -115,16 +115,23 @@ pub fn run_backup(cfg: &Config, progress: Arc<Mutex<Progress>>, cancel: Arc<Atom
         .build()?;
 
     let backup_id = cfg.backup.effective_backup_id();
-    let result = rt.block_on(upload_all(
-        &client,
-        &backup_id,
-        plans,
-        cfg.backup.upload_concurrency,
-        WalkOptions::from_config(&cfg.backup),
-        excluder,
-        progress.clone(),
-        cancel.clone(),
-    ));
+    let result = rt.block_on(async {
+        // Cancelling must also stop a run that is waiting on the network, not
+        // only the file walker: dropping the upload aborts the session.
+        tokio::select! {
+            res = upload_all(
+                &client,
+                &backup_id,
+                plans,
+                cfg.backup.upload_concurrency,
+                WalkOptions::from_config(&cfg.backup),
+                excluder,
+                progress.clone(),
+                cancel.clone(),
+            ) => res,
+            _ = cancelled(&cancel) => Err(anyhow::anyhow!("backup cancelled")),
+        }
+    });
 
     if let Some(snap) = snapshot {
         if result.is_ok() {
@@ -159,6 +166,13 @@ pub fn run_backup(cfg: &Config, progress: Arc<Mutex<Progress>>, cancel: Arc<Atom
         warnings,
         used_vss,
     })
+}
+
+/// Resolves once `cancel` is set.
+async fn cancelled(cancel: &AtomicBool) {
+    while !cancel.load(Ordering::Relaxed) {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
 }
 
 type UploadAllResult = (i64, UploadStats, WalkStats, Vec<String>);

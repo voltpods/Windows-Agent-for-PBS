@@ -137,6 +137,8 @@ pub mod glyph {
     pub const ADD: &str = "\u{E710}";
     pub const DELETE: &str = "\u{E74D}";
     pub const LINK: &str = "\u{E71B}";
+    pub const RESTORE_FILES: &str = "\u{E777}";
+    pub const ADMIN: &str = "\u{E7EF}"; // shield with a person (UAC)
 }
 
 // ---------------------------------------------------------------- style
@@ -523,7 +525,43 @@ pub const HEAD_H: f32 = 30.0;
 
 /// Outlined table: header strip, then `rows` rows drawn by `cell(ui, row, col)`.
 /// The body scrolls inside the box when it doesn't fit `max_h`.
-pub fn table(ui: &mut Ui, id: &str, cols: &[Col], rows: usize, max_h: f32, mut cell: impl FnMut(&mut Ui, usize, usize)) {
+pub fn table(ui: &mut Ui, id: &str, cols: &[Col], rows: usize, max_h: f32, cell: impl FnMut(&mut Ui, usize, usize)) {
+    table_impl(ui, id, cols, rows, max_h, false, |_| false, cell);
+}
+
+/// Clicks on the rows of a [`table_select`].
+#[derive(Default, Clone, Copy)]
+pub struct RowEvents {
+    pub clicked: Option<usize>,
+    pub double_clicked: Option<usize>,
+}
+
+/// [`table`] whose rows can be clicked; `selected(row)` rows are highlighted
+/// (RAISE fill with an orange edge, like the rail).
+pub fn table_select(
+    ui: &mut Ui,
+    id: &str,
+    cols: &[Col],
+    rows: usize,
+    max_h: f32,
+    selected: impl Fn(usize) -> bool,
+    cell: impl FnMut(&mut Ui, usize, usize),
+) -> RowEvents {
+    table_impl(ui, id, cols, rows, max_h, true, selected, cell)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn table_impl(
+    ui: &mut Ui,
+    id: &str,
+    cols: &[Col],
+    rows: usize,
+    max_h: f32,
+    selectable: bool,
+    selected: impl Fn(usize) -> bool,
+    mut cell: impl FnMut(&mut Ui, usize, usize),
+) -> RowEvents {
+    let mut events = RowEvents::default();
     let w = ui.available_width();
     let fixed: f32 = cols.iter().map(|c| c.width).sum();
     let flex_n = cols.iter().filter(|c| c.width == 0.0).count().max(1) as f32;
@@ -552,9 +590,24 @@ pub fn table(ui: &mut Ui, id: &str, cols: &[Col], rows: usize, max_h: f32, mut c
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         let row_w = ui.available_width();
         for r in 0..rows {
-            let (row, resp) = ui.allocate_exact_size(vec2(row_w, ROW_H), Sense::hover());
-            if resp.hovered() {
+            let sense = if selectable { Sense::click() } else { Sense::hover() };
+            let (row, resp) = ui.allocate_exact_size(vec2(row_w, ROW_H), sense);
+            // By position, not `resp.hovered()`: a link in a cell (a folder
+            // name) takes the hover from the row, which made the highlight flicker.
+            let hovered = ui.rect_contains_pointer(row);
+            if selected(r) {
+                ui.painter().rect_filled(row, 0, RAISE);
+                ui.painter().rect_filled(Rect::from_min_size(row.min, vec2(2.5, ROW_H)), 0, ORANGE);
+            } else if hovered {
                 ui.painter().rect_filled(row, 0, SURF);
+            }
+            if selectable && hovered {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if resp.double_clicked() {
+                events.double_clicked = Some(r);
+            } else if resp.clicked() {
+                events.clicked = Some(r);
             }
             if r + 1 < rows {
                 ui.painter().hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, SOFT));
@@ -570,12 +623,19 @@ pub fn table(ui: &mut Ui, id: &str, cols: &[Col], rows: usize, max_h: f32, mut c
                 let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(cell_rect).layout(layout));
                 cui.set_clip_rect(cell_rect.intersect(ui.clip_rect()));
                 cui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+                if selectable {
+                    // Selectable text would take the pointer from the row: the
+                    // highlight dropped and a click on the text selected text
+                    // instead of the row.
+                    cui.style_mut().interaction.selectable_labels = false;
+                }
                 cell(&mut cui, r, ci);
                 x += cw;
             }
         }
     });
     p.rect_stroke(outer, CornerRadius::same(R_BOX), HAIRLINE, StrokeKind::Inside);
+    events
 }
 
 /// Message strip with a coloured left edge (info, warning or error).

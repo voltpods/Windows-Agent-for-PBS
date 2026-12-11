@@ -61,11 +61,11 @@ mod tests {
         let cfg = BackupConfig { exclude: vec![r"C:\Users\*\Videos".into(), "*.iso".into()], ..Default::default() };
         let ex = Excluder::new(&cfg).unwrap();
         assert!(ex.is_excluded("C:/pagefile.sys"));
-        assert!(ex.is_excluded("C:/Users/Matt/AppData/Local/Temp"));
-        assert!(ex.is_excluded("c:/users/matt/appdata/local/temp"));
-        assert!(ex.is_excluded("C:/Users/Matt/Videos"));
+        assert!(ex.is_excluded("C:/Users/Alex/AppData/Local/Temp"));
+        assert!(ex.is_excluded("c:/users/alex/appdata/local/temp"));
+        assert!(ex.is_excluded("C:/Users/Alex/Videos"));
         assert!(ex.is_excluded("D:/isos/win11.ISO"));
-        assert!(!ex.is_excluded("C:/Users/Matt/Documents/report.docx"));
-        assert!(!ex.is_excluded("C:/Users/Matt/AppData/Local/Templates"));
+        assert!(!ex.is_excluded("C:/Users/Alex/Documents/report.docx"));
+        assert!(!ex.is_excluded("C:/Users/Alex/AppData/Local/Templates"));
     }
 }

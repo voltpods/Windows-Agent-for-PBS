@@ -21,6 +21,8 @@ pub struct Shared {
     pub open_settings: bool,
     /// Transient message to show in the window (e.g. a failed tray command).
     pub flash: Option<String>,
+    /// `--demo`: pages that ask the service for data use made-up data instead.
+    pub demo: bool,
 }
 
 pub type SharedRef = Arc<Mutex<Shared>>;
@@ -75,8 +77,9 @@ impl Shared {
             if let Some(r) = &st.last_success {
                 tip.push_str(&format!("\nLast backup: {}", crate::timefmt::relative(r.finished.with_timezone(&Local))));
             }
-            if let Some(n) = st.next_run {
-                tip.push_str(&format!("\nNext backup: {}", crate::timefmt::absolute(n.with_timezone(&Local))));
+            if let Some((n, retry)) = next_attempt(st) {
+                let what = if retry { "Trying again" } else { "Next backup" };
+                tip.push_str(&format!("\n{what}: {}", crate::timefmt::absolute(n.with_timezone(&Local))));
             }
         }
         // Windows limits tray tooltips to 127 characters.
@@ -132,6 +135,7 @@ pub fn progress_fraction(st: &Status) -> Option<f32> {
 /// `--demo-idle`: the same history, but nothing running (the idle Status page).
 /// For UI development only; nothing is backed up.
 pub fn spawn_demo(shared: SharedRef, idle: bool) {
+    shared.lock().unwrap().demo = true;
     use agent_common::state::{Outcome, Progress, RunRecord, RunStats, Trigger};
     std::thread::Builder::new()
         .name("demo".into())
@@ -145,7 +149,7 @@ pub fn spawn_demo(shared: SharedRef, idle: bool) {
                     trigger: Trigger::Scheduled,
                     outcome,
                     message: if outcome == Outcome::Warning {
-                        "Completed with 2 warning(s): unable to open C:/Users/matt/Outlook/archive.pst".into()
+                        "Completed with 2 warning(s): unable to open C:/Users/alex/Outlook/archive.pst".into()
                     } else {
                         "Backup completed".into()
                     },
@@ -160,11 +164,11 @@ pub fn spawn_demo(shared: SharedRef, idle: bool) {
                 })
                 .collect();
             let files = [
-                r"C:\Users\matt\Documents\Projects\pbs-agent\target\release\deps\libh2.rlib",
-                r"C:\Users\matt\Pictures\2026\Japan\IMG_4412.HEIC",
-                r"C:\Users\matt\AppData\Roaming\Code\User\workspaceStorage\state.vscdb",
-                r"C:\Users\matt\Videos\Captures\Proxmox walkthrough.mp4",
-                r"C:\Users\matt\Documents\Taxes\2026\receipts.xlsx",
+                r"C:\Users\alex\Documents\Projects\pbs-agent\target\release\deps\libh2.rlib",
+                r"C:\Users\alex\Pictures\2026\Japan\IMG_4412.HEIC",
+                r"C:\Users\alex\AppData\Roaming\Code\User\workspaceStorage\state.vscdb",
+                r"C:\Users\alex\Videos\Captures\Proxmox walkthrough.mp4",
+                r"C:\Users\alex\Documents\Taxes\2026\receipts.xlsx",
             ];
             let total: u64 = 61_203_775_488;
             let started = Utc::now() - chrono::Duration::seconds(214);
@@ -221,6 +225,66 @@ pub fn spawn_demo(shared: SharedRef, idle: bool) {
 }
 
 /// Fire-and-forget IPC command; returns an error message on failure.
+/// When the next backup attempt is: a pending retry if it comes before the
+/// next scheduled run. The flag says whether it is a retry.
+pub fn next_attempt(st: &Status) -> Option<(chrono::DateTime<Utc>, bool)> {
+    match (st.retry, st.next_run) {
+        (Some(r), Some(n)) if r.at < n => Some((r.at, true)),
+        (Some(r), None) => Some((r.at, true)),
+        (_, n) => n.map(|n| (n, false)),
+    }
+}
+
+/// Made-up restore data for `--demo` (screenshots without a server).
+pub fn demo_response(req: &Request) -> Response {
+    use agent_common::ipc::{EntryType, RestoreEntry, SnapshotSummary};
+    let now = Utc::now().timestamp();
+    let day = 86_400;
+    match req {
+        Request::ListSnapshots => Response::Snapshots {
+            snapshots: (0..12)
+                .map(|i| SnapshotSummary {
+                    time: now - 3_600 * 9 - i * day,
+                    size: Some(48_300_000_000 + (i as u64 * 731_000_000) % 2_000_000_000),
+                    protected: false,
+                    archives: vec!["users.pxar.didx".into(), "projects.pxar.didx".into()],
+                })
+                .collect(),
+            originals: [
+                ("users.pxar.didx".to_string(), r"C:\Users".to_string()),
+                ("projects.pxar.didx".to_string(), r"D:\Projects".to_string()),
+            ]
+            .into(),
+        },
+        Request::BrowseSnapshot { path, .. } => {
+            let dir = |name: &str, age: i64| RestoreEntry { name: name.into(), kind: EntryType::Dir, size: 0, mtime: now - age };
+            let file = |name: &str, size: u64, age: i64| RestoreEntry {
+                name: name.into(),
+                kind: EntryType::File,
+                size,
+                mtime: now - age,
+            };
+            let entries = match path.as_str() {
+                "" => vec![dir("Alex", 3_600), dir("Public", 40 * day), dir("Sam", 2 * day)],
+                _ => vec![
+                    dir("Desktop", 7_200),
+                    dir("Documents", 3 * 3_600),
+                    dir("Downloads", 5 * day),
+                    dir("Music", 90 * day),
+                    dir("Pictures", 12 * day),
+                    RestoreEntry { name: "OneDrive".into(), kind: EntryType::Link, size: 0, mtime: now - 200 * day },
+                    file("notes.md", 18_244, 4 * 3_600),
+                    file("tax-return-2025.pdf", 2_412_901, 63 * day),
+                    file("wallpaper.png", 6_883_120, 30 * day),
+                ],
+            };
+            Response::Listing { entries }
+        }
+        Request::StartRestore(_) => Response::Error { message: "Demo mode: nothing is restored.".into() },
+        _ => Response::Error { message: "Not available in demo mode.".into() },
+    }
+}
+
 pub fn command(req: Request) -> Result<(), String> {
     match ipc::call(&req) {
         Ok(Response::Ok) => Ok(()),
