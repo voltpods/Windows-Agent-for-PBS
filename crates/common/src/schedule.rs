@@ -25,6 +25,14 @@ pub struct Schedule {
     pub interval_hours: u32,
     /// Run a backup soon after startup if a scheduled run was missed.
     pub run_missed: bool,
+    /// Try a failed scheduled backup again.
+    pub retry_failed: bool,
+    /// How many times to try again after a failed scheduled backup.
+    pub retry_attempts: u32,
+    /// Minutes before the first retry; each further retry waits twice as long.
+    pub retry_delay_minutes: u32,
+    /// Wake the computer from sleep for scheduled backups and retries.
+    pub wake_to_run: bool,
 }
 
 impl Default for Schedule {
@@ -36,9 +44,16 @@ impl Default for Schedule {
             days: vec!["mon".into(), "tue".into(), "wed".into(), "thu".into(), "fri".into()],
             interval_hours: 6,
             run_missed: true,
+            retry_failed: true,
+            retry_attempts: 3,
+            retry_delay_minutes: 15,
+            wake_to_run: false,
         }
     }
 }
+
+/// Longest wait before a retry, however the delay doubles.
+pub const MAX_RETRY_DELAY_MINUTES: i64 = 24 * 60;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -122,6 +137,18 @@ impl Schedule {
             }
         }
         None
+    }
+
+    /// Wait before retry number `attempt` (1-based) of a failed scheduled
+    /// backup: the base delay, doubled for each earlier retry. `None` when
+    /// retries are off or used up.
+    pub fn retry_delay(&self, attempt: u32) -> Option<Duration> {
+        if !self.enabled || !self.retry_failed || attempt == 0 || attempt > self.retry_attempts {
+            return None;
+        }
+        let base = self.retry_delay_minutes.max(1) as i64;
+        let minutes = base.saturating_mul(1i64 << (attempt - 1).min(20)).min(MAX_RETRY_DELAY_MINUTES);
+        Some(Duration::minutes(minutes))
     }
 
     /// When the next backup is expected, for display purposes.
@@ -290,6 +317,27 @@ mod tests {
         assert_eq!(s.last_slot(now), Some(at(2026, 3, 7, 23, 30)));
         assert_eq!(s.next_slot(now), Some(at(2026, 3, 14, 23, 30)));
         assert_eq!(describe(&s), "Sat at 23:30");
+    }
+
+    #[test]
+    fn retry_delays_double() {
+        let s = daily();
+        assert_eq!(s.retry_delay(1), Some(Duration::minutes(15)));
+        assert_eq!(s.retry_delay(2), Some(Duration::minutes(30)));
+        assert_eq!(s.retry_delay(3), Some(Duration::minutes(60)));
+        assert_eq!(s.retry_delay(4), None);
+        assert_eq!(s.retry_delay(0), None);
+        let off = Schedule { retry_failed: false, ..daily() };
+        assert_eq!(off.retry_delay(1), None);
+        let long = Schedule { retry_attempts: 30, retry_delay_minutes: 600, ..daily() };
+        assert_eq!(long.retry_delay(30), Some(Duration::minutes(MAX_RETRY_DELAY_MINUTES)));
+    }
+
+    #[test]
+    fn old_config_gets_retry_defaults() {
+        let s: Schedule = toml::from_str("enabled = true\nkind = \"daily\"\ntime = \"03:00\"\n").unwrap();
+        assert!(s.retry_failed && !s.wake_to_run);
+        assert_eq!(s.retry_attempts, 3);
     }
 
     #[test]

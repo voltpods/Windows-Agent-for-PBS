@@ -70,13 +70,28 @@ pub fn reparse_tag(path: &Path) -> std::io::Result<u32> {
 /// Enable SeBackupPrivilege so files can be read regardless of their ACLs
 /// (only works for administrators / SYSTEM). Returns whether it is enabled.
 pub fn enable_backup_privilege() -> bool {
+    enable_privilege(SE_BACKUP_NAME)
+}
+
+/// Enable SeRestorePrivilege so files can be written regardless of their ACLs
+/// and given any owner (administrators / SYSTEM). Returns whether it is enabled.
+pub fn enable_restore_privilege() -> bool {
+    enable_privilege(windows::Win32::Security::SE_RESTORE_NAME)
+}
+
+/// Enable SeTakeOwnershipPrivilege (administrators / SYSTEM).
+pub fn enable_take_ownership_privilege() -> bool {
+    enable_privilege(windows::Win32::Security::SE_TAKE_OWNERSHIP_NAME)
+}
+
+fn enable_privilege(name: windows::core::PCWSTR) -> bool {
     unsafe {
         let mut token = HANDLE::default();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut token).is_err() {
             return false;
         }
         let mut luid = LUID::default();
-        let ok = LookupPrivilegeValueW(None, SE_BACKUP_NAME, &mut luid).is_ok() && {
+        let ok = LookupPrivilegeValueW(None, name, &mut luid).is_ok() && {
             let tp = TOKEN_PRIVILEGES {
                 PrivilegeCount: 1,
                 Privileges: [LUID_AND_ATTRIBUTES { Luid: luid, Attributes: SE_PRIVILEGE_ENABLED }],

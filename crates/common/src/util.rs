@@ -65,7 +65,7 @@ mod tests {
 
     #[test]
     fn sanitize() {
-        assert_eq!(sanitize_name(r"C:\Users\Matt"), "C-Users-Matt");
+        assert_eq!(sanitize_name(r"C:\Users\Alex"), "C-Users-Alex");
         assert_eq!(sanitize_name("D:\\"), "D");
         assert_eq!(sanitize_name("***"), "data");
         assert_eq!(sanitize_name("my.docs_1"), "my.docs_1");

@@ -297,8 +297,8 @@ mod tests {
             parse_link(&rel),
             Some(LinkTarget { kind: LinkKind::Symlink { relative: true }, target: "../docs".into() })
         );
-        let junction = reparse_buf(IO_REPARSE_TAG_MOUNT_POINT, &link_body(r"\??\C:\Users\Matt\Documents", "", None));
-        assert_eq!(parse_link(&junction), Some(LinkTarget { kind: LinkKind::Junction, target: "C:/Users/Matt/Documents".into() }));
+        let junction = reparse_buf(IO_REPARSE_TAG_MOUNT_POINT, &link_body(r"\??\C:\Users\Alex\Documents", "", None));
+        assert_eq!(parse_link(&junction), Some(LinkTarget { kind: LinkKind::Junction, target: "C:/Users/Alex/Documents".into() }));
         let mut wsl = 2u32.to_le_bytes().to_vec();
         wsl.extend_from_slice(b"/usr/bin");
         assert_eq!(parse_link(&reparse_buf(IO_REPARSE_TAG_LX_SYMLINK, &wsl)).unwrap().target, "/usr/bin");

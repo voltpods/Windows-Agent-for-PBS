@@ -15,14 +15,30 @@ pub struct AgentState {
     pub last_handled_slot: Option<DateTime<Utc>>,
     /// Most recent runs, newest first.
     pub history: Vec<RunRecord>,
+    /// A retry of a failed scheduled backup that is waiting to run.
+    pub retry: Option<PendingRetry>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PendingRetry {
+    /// Which retry this is (1 = the first).
+    pub attempt: u32,
+    /// When it runs.
+    pub at: DateTime<Utc>,
 }
 
 impl AgentState {
-    pub fn load(path: &Path) -> AgentState {
-        std::fs::read(path)
-            .ok()
-            .and_then(|data| serde_json::from_slice(&data).ok())
-            .unwrap_or_default()
+    /// Load `state.json`. A missing file gives the default state; an
+    /// unreadable or unparsable one is an error, so the caller can keep a copy
+    /// before anything is saved over it. A UTF-8 BOM (PowerShell 5.1) is accepted.
+    pub fn load(path: &Path) -> Result<AgentState> {
+        let data = match std::fs::read(path) {
+            Ok(data) => data,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(AgentState::default()),
+            Err(err) => return Err(err).with_context(|| format!("unable to read {path:?}")),
+        };
+        let data = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&data);
+        serde_json::from_slice(data).with_context(|| format!("invalid state file {path:?}"))
     }
 
     pub fn save(&self, path: &Path) -> Result<()> {
@@ -50,6 +66,8 @@ pub enum Trigger {
     Scheduled,
     CatchUp,
     Manual,
+    /// Another try after a failed scheduled backup.
+    Retry,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -98,6 +116,45 @@ pub struct RunStats {
     pub reused_bytes: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct RestoreStats {
+    pub files: u64,
+    pub dirs: u64,
+    pub links: u64,
+    /// Bytes of file data written.
+    pub bytes: u64,
+    /// Entries left alone (they existed and replacing was off, or special files).
+    pub skipped: u64,
+    pub errors: u64,
+}
+
+/// Live progress of a running restore.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct RestoreProgress {
+    pub started: Option<DateTime<Utc>>,
+    /// Snapshot time (Unix seconds) being restored from.
+    pub snapshot_time: i64,
+    /// Where the files go: a folder, or "original location".
+    pub target: String,
+    pub current_path: String,
+    pub stats: RestoreStats,
+}
+
+/// A finished restore (kept in memory by the service, not in the history).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RestoreRecord {
+    pub started: DateTime<Utc>,
+    pub finished: DateTime<Utc>,
+    pub outcome: Outcome,
+    pub message: String,
+    pub snapshot_time: i64,
+    pub target: String,
+    #[serde(default)]
+    pub stats: RestoreStats,
+}
+
 /// Live progress of a running backup.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -107,4 +164,38 @@ pub struct Progress {
     pub current_archive: String,
     pub current_path: String,
     pub stats: RunStats,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("pbs-agent-{name}-{}.json", std::process::id()))
+    }
+
+    #[test]
+    fn load_missing_is_default() {
+        let s = AgentState::load(&temp("missing")).unwrap();
+        assert!(s.history.is_empty() && s.last_handled_slot.is_none());
+    }
+
+    #[test]
+    fn load_tolerates_bom() {
+        let path = temp("state-bom");
+        let mut data = b"\xef\xbb\xbf".to_vec();
+        data.extend_from_slice(br#"{"last_handled_slot":"2026-03-10T02:00:00Z","history":[]}"#);
+        std::fs::write(&path, data).unwrap();
+        let s = AgentState::load(&path).unwrap();
+        assert!(s.last_handled_slot.is_some());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn load_rejects_garbage() {
+        let path = temp("state-garbage");
+        std::fs::write(&path, "{ not json").unwrap();
+        assert!(AgentState::load(&path).is_err());
+        let _ = std::fs::remove_file(&path);
+    }
 }

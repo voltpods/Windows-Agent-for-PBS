@@ -11,7 +11,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{Config, ServerConfig};
-use crate::state::{Progress, RunRecord};
+use crate::state::{PendingRetry, Progress, RestoreProgress, RestoreRecord, RunRecord};
 
 pub const PIPE_NAME: &str = r"\\.\pipe\pbs-agent";
 /// Pipe used by development runs, so a console agent never takes over the
@@ -52,6 +52,72 @@ pub enum Request {
     TestConnection { server: ServerConfig, new_secret: Option<String> },
     /// Retrieve the server certificate fingerprint (trust-on-first-use).
     FetchFingerprint { host: String, port: u16 },
+    /// Snapshots of this computer's backup group. Admin only, like all restore requests.
+    ListSnapshots,
+    /// Contents of one folder (`path` with `/`, empty = top) of an archive.
+    BrowseSnapshot { time: i64, archive: String, path: String },
+    /// Start restoring files on the service (it runs like a backup job).
+    StartRestore(RestoreRequest),
+    /// Let the (unelevated) tray process `pid` make admin requests (settings,
+    /// restore) until it exits, sends `EndApproval`, or makes none for a while.
+    /// Only from an elevated admin: the tray's helper sends it after the UAC prompt.
+    Approve { pid: u32 },
+    /// Give up the caller's approval (its window was closed).
+    EndApproval,
+}
+
+/// A snapshot as the restore page lists it.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SnapshotSummary {
+    /// Backup time, Unix seconds (the snapshot's id within the group).
+    pub time: i64,
+    pub size: Option<u64>,
+    pub protected: bool,
+    /// File archives in the snapshot, e.g. `users.pxar.didx`.
+    pub archives: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum EntryType {
+    Dir,
+    File,
+    Link,
+    Other,
+}
+
+/// One entry of a folder in a backup.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RestoreEntry {
+    pub name: String,
+    pub kind: EntryType,
+    pub size: u64,
+    /// Modification time, Unix seconds.
+    pub mtime: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RestoreTarget {
+    /// Back where it was: the folder the archive was made from, as configured now.
+    Original,
+    /// Into this folder (each selected item goes in by name).
+    Folder { path: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RestoreRequest {
+    pub time: i64,
+    /// Archive file name, e.g. `users.pxar.didx`.
+    pub archive: String,
+    /// Paths inside the archive (`/` separated); empty string = everything.
+    pub paths: Vec<String>,
+    pub target: RestoreTarget,
+    /// Replace files that already exist (otherwise they are left alone).
+    pub overwrite: bool,
+    /// Restore owners and permissions (ACLs).
+    pub permissions: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,6 +132,10 @@ pub enum Response {
     Logs { lines: Vec<String> },
     TestResult { ok: bool, message: String, datastores: Vec<String> },
     Fingerprint { fingerprint: String, subject: String },
+    /// Newest first. `originals` maps archive file names to the folder they
+    /// are backed up from (current settings), for "original location".
+    Snapshots { snapshots: Vec<SnapshotSummary>, originals: std::collections::BTreeMap<String, String> },
+    Listing { entries: Vec<RestoreEntry> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -79,9 +149,17 @@ pub struct Status {
     pub last_run: Option<RunRecord>,
     pub last_success: Option<RunRecord>,
     pub next_run: Option<DateTime<Utc>>,
+    /// A retry of a failed scheduled backup is waiting to run.
+    pub retry: Option<PendingRetry>,
+    /// Retries allowed per failed backup (for "attempt 2 of 3").
+    pub retry_attempts: u32,
     pub schedule: String,
     pub server: String,
     pub history: Vec<RunRecord>,
+    /// A restore that is running.
+    pub restore: Option<RestoreProgress>,
+    /// The last restore since the service started.
+    pub last_restore: Option<RestoreRecord>,
 }
 
 /// Blocking client call (used by the tray app).

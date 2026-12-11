@@ -9,7 +9,7 @@ Back up Windows folders to a **Proxmox Backup Server** on a schedule. It has a t
 - Runs as a Windows service (LocalSystem). It backs up even when nobody is logged in.
 
 
-![PBS Agent main window](.gitimages/status-running0.1.3.png)
+![PBS Agent main window, backing up](.gitimages/status-running0.1.5.png)
 
 
 ## Download
@@ -33,7 +33,7 @@ cargo test --workspace
 ```
 
 
-![Settings - Folder](.gitimages/server0.1.3.png)
+![Server settings](.gitimages/server0.1.5.png)
 
 ## 1. Prepare the Proxmox Backup Server
 
@@ -88,14 +88,14 @@ The service restricts `C:\ProgramData\PBSAgent` to SYSTEM and Administrators whe
 
 ## 4. Configure
 
-Click the tray icon, then **⚙**. Anyone can edit the fields. **Save changes** asks for administrator approval (UAC) unless the window already runs elevated, and everything stays in the same window.
+Click the tray icon, then **⚙**. Anyone can edit the fields. The first **Save changes** asks for administrator approval (UAC), unless the window already runs elevated. That approval covers saving and restoring in this window until you close it, or until it goes unused for 30 minutes. Approval works for an administrator's own window: if you're signed in as a standard user, an administrator can't approve your window by typing their password (it would give you their rights); sign in as an administrator to change settings or restore.
 
 - **Connection**: server, port 8007, token ID (`winbackup@pbs!agent`), secret, and datastore. For the fingerprint, click *Fetch from server* and check that it matches the one on the PBS dashboard. Then click **Test connection**.
 - **Backup**: the folders to back up (each one becomes one archive), exclusions (glob patterns such as `*\Downloads` or `*.iso`), and VSS on or off.
-- **Schedule**: daily, weekly or every N hours, and whether to catch up a missed backup after the PC was off.
+- **Schedule**: daily, weekly or every N hours, and whether to catch up a missed backup after the PC was off. A failed scheduled backup is retried, by default up to 3 times, first after 15 minutes, with each retry waiting twice as long. **Wake the computer from sleep to back up** (off by default) wakes the PC a minute before a scheduled backup or retry. Windows only does this if *Allow wake timers* is on in the power plan. The PC never goes to sleep in the middle of a backup.
 - Retention is not set on the agent. Agents never delete snapshots; configure a **prune job** on the PBS datastore (Datastore → Prune & GC).
 
-You can also configure it headless: edit `C:\ProgramData\PBSAgent\config.toml`, then run `pbs-agent-service set-secret <secret>` and restart the service.
+You can also configure it headless: edit `C:\ProgramData\PBSAgent\config.toml`, then run `pbs-agent-service set-secret` from an elevated prompt (it asks for the secret, so it stays out of your shell history) and restart the service.
 
 ```toml
 [server]
@@ -121,7 +121,10 @@ time = "02:00"
 days = ["mon", "wed", "fri"]   # weekly
 interval_hours = 6             # interval
 run_missed = true
-
+retry_failed = true            # try a failed scheduled backup again
+retry_attempts = 3
+retry_delay_minutes = 15       # first retry; each further one waits twice as long
+wake_to_run = false            # wake the PC from sleep for backups and retries
 ```
 
 ## CLI
@@ -132,7 +135,7 @@ pbs-agent-service test                    test the configured server connection
 pbs-agent-service backup                  run one backup now in this console (admin for VSS)
 pbs-agent-service run                     run the full agent in the console (debugging)
 pbs-agent-service fingerprint HOST [PORT] print a server's certificate fingerprint
-pbs-agent-service set-secret SECRET       store the token secret (DPAPI-encrypted)
+pbs-agent-service set-secret [SECRET]     store the token secret (DPAPI-encrypted); asks for it if omitted
 pbs-agent-service config                  show the config (secret redacted)
 ```
 
@@ -140,36 +143,88 @@ Set `PBS_AGENT_LOG=debug` for verbose logs, and `PBS_AGENT_DATA_DIR` to use a di
 
 ## Restore
 
-The agent only backs up for now. To restore:
+Open the **Restore** page in the PBS Agent window. Restoring needs administrator rights, because backups hold every user's files. Click **Continue** and approve the UAC prompt (not needed if you already approved a settings change in this window); you can then restore in the same window until you close it, or until it goes unused for 30 minutes.
 
-- **Single files or folders**: in the PBS web UI, go to **Datastore → Content → host/*computer* → snapshot → *archive*.pxar.didx → File Restore**. Browse, then download a file or a folder as a zip.
-- **Whole archive**: on Linux, run `proxmox-backup-client restore host/<id>/<time> <archive>.pxar /target --repository …`.
+1. Pick a backup on the left. If several folders are backed up, pick the folder's archive at the top.
+2. Browse into folders, by clicking a folder name or double-clicking its row, and tick the files and folders you want. With nothing ticked, the button restores the folder you are looking at, or everything at the top level.
+3. Choose **Original location** (the folder the archive is backed up from) or **Another folder**.
+4. **Replace existing files** is off by default: files that are already there are left alone, and only missing ones come back. Turn it on to get older versions back. At the original location you'll be asked to confirm. **Restore permissions** writes back owners and access lists. Links found in the way (symlinks, junctions) are replaced, never followed, and a destination folder that is itself reached through a link is refused: pick the real folder instead.
+5. Click **Restore**. Progress shows on the page and in the status bar, and the restore can be cancelled.
+
+The restore writes back contents, modification and creation times, NTFS attributes, alternate data streams, permissions, and symlinks and junctions. It never writes through an existing link.
+
+Other ways:
+- **Single files or folders from a browser**: in the PBS web UI, go to **Datastore → Content → host/*computer* → snapshot → *archive*.pxar.didx → File Restore**. Browse, then download a file or a folder as a zip.
+- **Whole archive on Linux**: `proxmox-backup-client restore host/<id>/<time> <archive>.pxar /target --repository …`.
 
 ## Files
 
 | Path | Contents |
 |---|---|
 | `C:\ProgramData\PBSAgent\config.toml` | configuration (the token secret is DPAPI-encrypted) |
-| `C:\ProgramData\PBSAgent\state.json` | run history, last schedule slot |
+| `C:\ProgramData\PBSAgent\state.json` | run history, last schedule slot, pending retry |
 | `C:\ProgramData\PBSAgent\logs\agent.YYYY-MM-DD.log` | daily logs, kept for 14 days (also viewable in the UI) |
 
 ## Current limitations
 
 - File level only: no bare-metal or volume image backup yet.
-- Windows metadata is backed up, but only a future in-app restore will write it back on Windows. That covers permissions (owner and DACL, not the audit SACL), NTFS attributes, creation time, alternate data streams and the link type of symlinks and junctions. They are stored as pxar extended attributes under the ntfs-3g names (`system.ntfs_acl`, `system.ntfs_attrib`, `system.ntfs_crtime`, `system.ntfs_reparse_data`, `user.<stream>`), so a Linux restore onto an ntfs-3g mount can apply them. Permissions refer to SIDs, which only resolve on the same machine or domain.
+- Windows metadata is backed up, and the in-app restore writes it back. That covers permissions (owner and DACL, not the audit SACL), NTFS attributes, creation time, alternate data streams and the link type of symlinks and junctions. They are stored as pxar extended attributes under the ntfs-3g names (`system.ntfs_acl`, `system.ntfs_attrib`, `system.ntfs_crtime`, `system.ntfs_reparse_data`, `user.<stream>`), so a Linux restore onto an ntfs-3g mount can apply them. Permissions refer to SIDs, which only resolve on the same machine or domain.
 - Alternate data streams larger than 64 KiB are skipped, with a warning.
 - OneDrive "online-only" files are left out by default (their data is in the cloud), and the run summary counts them. With `download_online_only` they are read from the live folder and freed again afterwards. That needs the user's OneDrive client to be running. They can't be read from a VSS snapshot, so they are not point-in-time consistent with the rest.
 - No client-side encryption yet.
-- No in-app restore yet.
+- In the restore browser, ticked items are per folder: switching folders clears the selection.
 
 ## License
 
 AGPL-3.0-or-later. This project includes a vendored copy of the [pxar](https://git.proxmox.com/?p=pxar.git) crate and ports of format code from proxmox-backup, © Proxmox Server Solutions GmbH, AGPL-3.0. See `vendor/pxar/` and `LICENSE`.
 
 
-## Photos
-![PBS Agent main window](.gitimages/status-running0.1.3.png)
-![Settings - Folder](.gitimages/server0.1.3.png)
-![Settings - Folder](.gitimages/folders0.1.3.png)
-![Settings - Folder](.gitimages/history0.1.3.png)
-![Settings - Folder](.gitimages/schedule0.1.3.png)
+## Screenshots
+
+**Status**
+
+![Status](.gitimages/status0.1.5.png)
+
+*Status: the last backup, the next one, and recent runs.*
+
+**Backing up**
+
+![Backing up](.gitimages/status-running0.1.5.png)
+
+*Status while a backup runs: progress, speed, changed data and the file being read.*
+
+**History**
+
+![History](.gitimages/history0.1.5.png)
+
+*History: every recent backup with its result, files and upload size.*
+
+**Restore**
+
+![Restore](.gitimages/restore0.1.5.png)
+
+*Restore: pick a backup and the files to get back, to their original location or another folder.*
+
+**Server**
+
+![Server](.gitimages/server0.1.5.png)
+
+*Server: address, API token, datastore, namespace and the pinned certificate fingerprint.*
+
+**Folders**
+
+![Folders](.gitimages/folders0.1.5.png)
+
+*Folders: what to back up, what to skip, and which Windows metadata to keep.*
+
+**Schedule**
+
+![Schedule](.gitimages/schedule0.1.5.png)
+
+*Schedule: when to back up, catch-up after the PC was off, retries and wake from sleep.*
+
+**Logs**
+
+![Logs](.gitimages/logs0.1.5.png)
+
+*Logs: the service log, newest at the bottom.*
